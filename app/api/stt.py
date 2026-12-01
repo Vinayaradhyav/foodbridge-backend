@@ -183,15 +183,11 @@ def _prepare_clean_pcm_wav(audio_bytes: bytes) -> bytes:
             arr = _np.interp(new_x, old_x, arr)
             sr = target_sr
 
-        # Normalize quiet mobile mic gain smoothly to 80% full scale
+        # Normalize quiet mobile mic gain smoothly to 80% full scale (keep natural mic edge without digital zero-padding)
         peak = float(_np.max(_np.abs(arr)))
         if peak > 0.001:
             gain = min(18.0, 0.80 / peak)
             arr = _np.clip(arr * gain, -0.98, 0.98)
-
-        # Pad 0.6s clean silence at start & end so speech engines don't clip initial/final words
-        pad_zero = _np.zeros(int(sr * 0.6), dtype=_np.float64)
-        arr = _np.concatenate([pad_zero, arr, pad_zero])
 
         pcm16 = (arr * 32767.0).astype(_np.int16)
         out_buf = _io.BytesIO()
