@@ -1,4 +1,5 @@
 import asyncio
+import os
 import httpx
 import time
 import uuid
@@ -49,13 +50,71 @@ async def _keep_alive_watchdog():
                 logger.warning(f"[24/7 Keep-Alive] Heartbeat ping note: {ex}")
             await asyncio.sleep(480)
 
+
+# ==================== AUTOMATIC SCHEDULED DATABASE BACKUPS ====================
+async def _auto_backup_watchdog():
+    """Creates periodic encrypted GZIP database snapshots and prunes expired snapshots (> 30 days)."""
+    enabled = os.getenv("AUTO_BACKUP_ENABLED", "true").strip().lower() in ("1", "true", "yes", "on")
+    if not enabled:
+        logger.info("[AutoBackup] Automatic scheduled backups disabled via AUTO_BACKUP_ENABLED.")
+        return
+
+    try:
+        interval_hours = max(1.0, float(os.getenv("AUTO_BACKUP_INTERVAL_HOURS", "24")))
+    except ValueError:
+        interval_hours = 24.0
+
+    # Wait briefly after boot so initial traffic & health checks complete first
+    await asyncio.sleep(120)
+    while True:
+        try:
+            if mongodb.db is not None:
+                from backup_restore_manager import BackupRestoreManager
+                mgr = BackupRestoreManager(retention_days=30)
+                existing = mgr.list_backups()
+                should_create = True
+                if existing:
+                    newest_ts = existing[0].get("created_at")
+                    if newest_ts:
+                        try:
+                            dt = datetime.fromisoformat(str(newest_ts).replace("Z", "+00:00"))
+                            age_hours = (datetime.now(timezone.utc) - dt).total_seconds() / 3600.0
+                            if age_hours < min(12.0, interval_hours * 0.5):
+                                should_create = False
+                        except Exception:
+                            pass
+                if should_create:
+                    manifest = await mgr.create_backup(label="scheduled_auto")
+                    pruned = mgr.prune_backups()
+                    await mongodb.db.audit_logs.insert_one({
+                        "action": "AUTO_BACKUP_COMPLETED",
+                        "backup_id": manifest.get("backup_id"),
+                        "total_documents": manifest.get("total_documents"),
+                        "collections_count": len(manifest.get("collections", {})),
+                        "pruned_count": len(pruned),
+                        "timestamp": datetime.now(timezone.utc),
+                    })
+                    logger.info(
+                        f"[AutoBackup] Snapshot {manifest.get('backup_id')} completed "
+                        f"({manifest.get('total_documents')} docs, {len(pruned)} old snapshots pruned)."
+                    )
+        except asyncio.CancelledError:
+            break
+        except Exception as exc:
+            logger.warning(f"[AutoBackup] Scheduled snapshot cycle note: {exc}")
+
+        await asyncio.sleep(interval_hours * 3600.0)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     await connect_to_mongo()
     initialize_firebase()
     watchdog_task = asyncio.create_task(_keep_alive_watchdog())
+    backup_task = asyncio.create_task(_auto_backup_watchdog())
     yield
     watchdog_task.cancel()
+    backup_task.cancel()
     await close_mongo_connection()
 
 app = FastAPI(
