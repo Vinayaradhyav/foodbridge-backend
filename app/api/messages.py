@@ -136,6 +136,9 @@ async def sync_all_messages(
     role_up = str(current_user.get("role", "")).upper()
     if role_up == "ADMIN":
         return recent
+    import re
+    raw_phone = re.sub(r"\D", "", str(current_user.get("phone") or ""))
+    phone_10 = raw_phone[-10:] if len(raw_phone) >= 10 else raw_phone
     caller_aliases = {
         str(x).strip().lower()
         for x in (
@@ -144,6 +147,9 @@ async def sync_all_messages(
             current_user.get("_id"),
             current_user.get("email"),
             current_user.get("name"),
+            current_user.get("phone"),
+            raw_phone,
+            phone_10,
         )
         if x
     }
