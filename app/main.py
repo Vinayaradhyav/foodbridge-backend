@@ -91,12 +91,12 @@ async def _auto_backup_watchdog():
                         "backup_id": manifest.get("backup_id"),
                         "total_documents": manifest.get("total_documents"),
                         "collections_count": len(manifest.get("collections", {})),
-                        "pruned_count": len(pruned),
+                        "pruned_count": pruned,
                         "timestamp": datetime.now(timezone.utc),
                     })
                     logger.info(
                         f"[AutoBackup] Snapshot {manifest.get('backup_id')} completed "
-                        f"({manifest.get('total_documents')} docs, {len(pruned)} old snapshots pruned)."
+                        f"({manifest.get('total_documents')} docs, {pruned} old snapshots pruned)."
                     )
         except asyncio.CancelledError:
             break
