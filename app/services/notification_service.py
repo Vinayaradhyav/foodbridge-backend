@@ -1,6 +1,6 @@
 import logging
-from typing import List, Optional
-from datetime import datetime
+from typing import Any, Dict, List, Optional
+from datetime import datetime, timezone
 from app.database.mongodb import get_database
 from app.models.notification import NotificationModel
 from app.schemas.notification import NotificationCreate
@@ -155,7 +155,7 @@ async def get_user_notifications(user_id: str, limit: int = 50, role: str = "") 
 async def mark_as_read(notification_id: str, user_id: str):
     from bson import ObjectId
     collection = await get_notification_collection()
-    or_filter = [{"notification_id": notification_id}]
+    or_filter: List[Dict[str, Any]] = [{"notification_id": notification_id}]
     try:
         or_filter.append({"_id": ObjectId(notification_id)})
     except Exception:
@@ -179,13 +179,13 @@ async def delete_notification(notification_id: str, user_id: str) -> bool:
     try:
         await db["dismissed_notifications"].update_one(
             {"user_id": user_id, "notification_id": notification_id},
-            {"$set": {"user_id": user_id, "notification_id": notification_id, "dismissed_at": datetime.utcnow()}},
+            {"$set": {"user_id": user_id, "notification_id": notification_id, "dismissed_at": datetime.now(timezone.utc)}},
             upsert=True,
         )
     except Exception:
         pass
 
-    or_filter = [{"notification_id": notification_id}]
+    or_filter: List[Dict[str, Any]] = [{"notification_id": notification_id}]
     try:
         or_filter.append({"_id": ObjectId(notification_id)})
     except Exception:
@@ -219,7 +219,7 @@ async def clear_all_notifications(user_id: str) -> int:
             if nid:
                 await db["dismissed_notifications"].update_one(
                     {"user_id": user_id, "notification_id": nid},
-                    {"$set": {"user_id": user_id, "notification_id": nid, "dismissed_at": datetime.utcnow()}},
+                    {"$set": {"user_id": user_id, "notification_id": nid, "dismissed_at": datetime.now(timezone.utc)}},
                     upsert=True,
                 )
     except Exception:

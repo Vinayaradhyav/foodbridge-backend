@@ -253,7 +253,7 @@ class AIVerificationService:
                 }])[_ORG_FEATURE_COLS]
                 prob_legit = float(cls._rf_model.predict_proba(feat_row)[0][1])
                 ml_prob_pct = round(prob_legit * 100.0, 1)
-                final_score = int(round((0.75 * rubric_score) + (0.25 * ml_prob_pct)))
+                final_score = round((0.75 * rubric_score) + (0.25 * ml_prob_pct))
             except Exception:
                 final_score = rubric_score
         else:
