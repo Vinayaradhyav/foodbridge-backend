@@ -936,6 +936,103 @@ async def cancel_donation(donation_id: str, donor_id: str) -> dict:
     res = await _enrich_donation_names([result])
     return res[0]
 
+
+async def assign_volunteer_to_donation(
+    donation_id: str,
+    volunteer_uid: str,
+    volunteer_name: Optional[str] = None,
+    volunteer_phone: Optional[str] = None,
+    target_status: str = "PICKUP_ASSIGNED",
+    current_user: dict | None = None,
+) -> dict:
+    """Assigns a verified volunteer atomically, records assignment, and notifies Donor + Assigned Receiver."""
+    doc = await _find_donation_doc(donation_id)
+    if not doc:
+        raise HTTPException(status_code=404, detail="Donation not found")
+
+    doc_id = doc["_id"]
+    cur_status = str(doc.get("status") or "").upper()
+    if cur_status in {"CANCELLED", "EXPIRED", "COMPLETED", "DELIVERED", "REJECTED"}:
+        raise HTTPException(status_code=409, detail=f"Cannot assign volunteer to {cur_status} donation.")
+
+    existing_vol_uid = str(doc.get("assigned_volunteer_uid") or "").strip()
+    if existing_vol_uid and existing_vol_uid != volunteer_uid:
+        raise HTTPException(status_code=409, detail="This delivery mission is already claimed by another volunteer.")
+
+    vol_doc = await mongodb.db.users.find_one(
+        {"$or": [{"firebase_uid": volunteer_uid}, {"id": volunteer_uid}]},
+        {"name": 1, "phone": 1},
+    )
+    resolved_vol_name = (volunteer_name or (vol_doc.get("name") if vol_doc else None) or "Verified Volunteer").strip()
+    resolved_vol_phone = (volunteer_phone or (vol_doc.get("phone") if vol_doc else None) or "").strip()
+    now_utc = datetime.now(timezone.utc)
+    next_status = target_status.upper() if target_status and target_status.upper() in {"PICKUP_ASSIGNED", "ASSIGNED", "IN_TRANSIT"} else "PICKUP_ASSIGNED"
+
+    result = await mongodb.db.donations.find_one_and_update(
+        {"_id": doc_id},
+        {"$set": {
+            "status": next_status,
+            "assigned_volunteer_uid": volunteer_uid,
+            "assigned_volunteer_id": resolved_vol_name,
+            "volunteer_name": resolved_vol_name,
+            "volunteer_phone": resolved_vol_phone,
+            "volunteer_assigned_at": now_utc,
+            "updated_at": now_utc,
+        }},
+        return_document=True,
+    )
+    don_id_str = str(doc_id)
+    canonical_order, canonical_otp = _derive_canonical_order_and_otp(result or doc)
+    dropoff_addr = (doc.get("accepted_by_name") or doc.get("matched_receiver") or "Assigned Receiver Hub")
+
+    await mongodb.db.assignments.update_one(
+        {"$or": [{"donation_id": don_id_str}, {"donation_id": canonical_order}]},
+        {"$set": {
+            "donation_id": don_id_str,
+            "food_order_id": canonical_order,
+            "volunteer_id": volunteer_uid,
+            "volunteer_name": resolved_vol_name,
+            "pickup_location": doc.get("pickup_location") or "Pickup Location",
+            "delivery_location": str(dropoff_addr),
+            "status": "ACCEPTED",
+            "pickup_otp": canonical_otp,
+            "delivery_otp": canonical_otp,
+            "handover_otp": canonical_otp,
+            "accepted_at": now_utc,
+            "updated_at": now_utc,
+        }, "$setOnInsert": {"assigned_at": now_utc}},
+        upsert=True,
+    )
+    await log_audit("Donation", don_id_str, "VOLUNTEER_ASSIGNED", volunteer_uid, old_status=cur_status, new_status=next_status)
+
+    phone_note = f" ({resolved_vol_phone})" if resolved_vol_phone else ""
+    if doc.get("donor_id"):
+        try:
+            await create_notification(NotificationCreate(
+                user_id=str(doc["donor_id"]),
+                title=f"🚴 Volunteer Assigned ({canonical_order})",
+                message=f"{resolved_vol_name}{phone_note} is on the way to pick up your {doc.get('food_name', 'food')} donation.",
+                type="VOLUNTEER_ASSIGNED",
+                related_entity_id=don_id_str,
+            ))
+        except Exception:
+            pass
+    receiver_uid = doc.get("accepted_by") or doc.get("accepted_by_ngo_id") or doc.get("matched_receiver")
+    if receiver_uid:
+        try:
+            await create_notification(NotificationCreate(
+                user_id=str(receiver_uid),
+                title=f"🚚 Volunteer Dispatched ({canonical_order})",
+                message=f"Volunteer {resolved_vol_name}{phone_note} accepted pickup for your claimed donation.",
+                type="VOLUNTEER_ASSIGNED",
+                related_entity_id=don_id_str,
+            ))
+        except Exception:
+            pass
+
+    res = await _enrich_donation_names([result or doc])
+    return redact_donation_otp(res[0], current_user=current_user)
+
 class DonationService:
     # Retain the legacy method for matching engine
     async def get_active_donations(self, limit: int = 50) -> list:

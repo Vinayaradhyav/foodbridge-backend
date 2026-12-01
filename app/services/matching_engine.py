@@ -57,10 +57,33 @@ class MatchingEngine:
             "role": {"$in": ["FOOD_RECEIVER", "food_receiver", "NGO", "ngo", "RECEIVER", "receiver", "RELIEF_HUB", "relief_hub"]},
             "verification_status": "VERIFIED",
             "status": "active"
-        }).to_list(length=100)
+        }).to_list(length=200)
 
+        active_ngos: set[str] = set()
+        active_cursor = mongodb.db.donations.find(
+            {"status": {"$in": ["MATCHED", "ACCEPTED", "IN_TRANSIT", "ASSIGNED", "PICKUP_ASSIGNED", "PICKED_UP", "VOLUNTEER_ASSIGNED", "ARRIVED"]}},
+            {"accepted_by": 1, "accepted_by_ngo_id": 1, "matched_receiver": 1},
+        )
+        async for ad in active_cursor:
+            for k in ("accepted_by", "accepted_by_ngo_id", "matched_receiver"):
+                v = str(ad.get(k) or "").strip()
+                if v:
+                    active_ngos.add(v)
+
+        seen_identities: set[str] = set()
         candidates = []
         for r in receivers:
+            uid_val = str(r.get("firebase_uid") or r.get("id") or r.get("_id") or "").strip()
+            email_val = str(r.get("email") or "").strip().lower()
+            phone_digits = "".join(filter(str.isdigit, str(r.get("phone") or "")))[-10:]
+            dedupe_keys = [k for k in (f"uid:{uid_val}" if uid_val else "", f"em:{email_val}" if email_val else "", f"ph:{phone_digits}" if len(phone_digits) >= 7 else "") if k]
+            if any(k in seen_identities for k in dedupe_keys):
+                continue
+            seen_identities.update(dedupe_keys)
+
+            if any(x in active_ngos for x in (uid_val, str(r.get("_id") or ""), email_val) if x):
+                continue
+
             score = 0.0
             reasons = []
             
@@ -68,8 +91,10 @@ class MatchingEngine:
             daily_cap = r.get("daily_food_capacity") or r.get("food_capacity", 50)
             try:
                 cap = int(daily_cap)
-            except:
+            except Exception:
                 cap = 50
+            if cap <= 0:
+                continue
                 
             capacity_compatibility = 0
             if cap >= donation_qty:
@@ -83,11 +108,11 @@ class MatchingEngine:
 
             score += capacity_compatibility
 
-            # 2. Distance (Weight: 30%)
-            dist = cls._calculate_distance(
-                donation_lat, donation_lon,
-                r.get("latitude"), r.get("longitude")
-            )
+            # 2. Distance (Weight: 30%) using verified coordinates or fallback city resolver
+            from app.services.donation_service import _resolve_address_coordinates
+            r_lat, r_lng = _resolve_address_coordinates(r.get("location"), r.get("latitude"), r.get("longitude"))
+            d_lat, d_lng = _resolve_address_coordinates(donation.get("pickup_location"), donation_lat, donation_lon)
+            dist = cls._calculate_distance(d_lat, d_lng, r_lat, r_lng)
             
             distance_score = 0
             if dist <= 2.0:

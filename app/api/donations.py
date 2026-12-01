@@ -280,6 +280,27 @@ async def complete_handover(
         condition_good=payload.condition_good if payload.condition_good is not None else True
     )
 
+class AssignVolunteerPayload(BaseModel):
+    volunteer_name: Optional[str] = None
+    volunteer_phone: Optional[str] = None
+    status: Optional[str] = "PICKUP_ASSIGNED"
+
+@router.post("/{donation_id}/assign-volunteer", response_model=DonationResponse)
+async def assign_volunteer(
+    donation_id: str,
+    payload: Optional[AssignVolunteerPayload] = Body(default=None),
+    current_user: dict = Depends(require_role(["volunteer", "ngo", "food_receiver", "receiver", "relief_hub", "admin"]))
+):
+    """Assign a volunteer to a donation atomically and notify both Donor and Receiver."""
+    return await donation_service.assign_volunteer_to_donation(
+        donation_id=donation_id,
+        volunteer_uid=current_user["firebase_uid"],
+        volunteer_name=(payload.volunteer_name if payload and payload.volunteer_name else current_user.get("name")),
+        volunteer_phone=(payload.volunteer_phone if payload and payload.volunteer_phone else current_user.get("phone")),
+        target_status=(payload.status if payload and payload.status else "PICKUP_ASSIGNED"),
+        current_user=current_user,
+    )
+
 @router.put("/{donation_id}", response_model=DonationResponse)
 async def update_donation(
     donation_id: str,
