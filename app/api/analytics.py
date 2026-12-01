@@ -182,56 +182,58 @@ async def get_analytics_dashboard(
     # 6. Diurnal Temporal Patterns (real donation hour distribution + aggregator structure)
     diurnal_profiles = heatmap_aggregator.compute_temporal_diurnal_patterns() if len(donations) > 0 else []
 
-    # 7. Real Date-Bucketed Trends across daily (7d), weekly (4w), monthly (6m)
+    # 7. Real Date-Bucketed Trends across daily (Today 4h buckets), weekly (Last 7 Days), monthly (Last 6 Months) in IST
+    ist_tz = timezone(timedelta(hours=5, minutes=30))
+    now_ist = now.astimezone(ist_tz)
     trends = []
     bucket_keys = []
     if timeframe == "daily":
+        slot_labels = ["12a", "4a", "8a", "12p", "4p", "8p"]
+        for lbl in slot_labels:
+            trends.append({"day": lbl, "slot": lbl, "donations": 0, "deliveries": 0, "rescued_meals": 0})
+        today_ist_date = now_ist.date()
+        for d in donations:
+            dt = _parse_utc_dt(d.get("created_at"))
+            if not dt:
+                continue
+            dt_ist = dt.astimezone(ist_tz)
+            if dt_ist.date() == today_ist_date:
+                idx = min(5, max(0, dt_ist.hour // 4))
+                trends[idx]["donations"] += 1
+                trends[idx]["rescued_meals"] += int(d.get("number_of_meals", 0) or 0)
+                if str(d.get("status", "")).upper() in completed_statuses:
+                    trends[idx]["deliveries"] += 1
+    elif timeframe == "weekly":
         for i in range(6, -1, -1):
-            day_dt = now - timedelta(days=i)
+            day_dt = now_ist - timedelta(days=i)
             bucket_keys.append(day_dt.strftime("%Y-%m-%d"))
             trends.append({"day": day_dt.strftime("%a"), "date": day_dt.strftime("%Y-%m-%d"), "donations": 0, "deliveries": 0, "rescued_meals": 0})
         for d in donations:
             dt = _parse_utc_dt(d.get("created_at"))
             if not dt:
                 continue
-            key = dt.strftime("%Y-%m-%d")
+            key = dt.astimezone(ist_tz).strftime("%Y-%m-%d")
             if key in bucket_keys:
                 idx = bucket_keys.index(key)
                 trends[idx]["donations"] += 1
                 trends[idx]["rescued_meals"] += int(d.get("number_of_meals", 0) or 0)
                 if str(d.get("status", "")).upper() in completed_statuses:
                     trends[idx]["deliveries"] += 1
-    elif timeframe == "weekly":
-        today_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
-        for w in range(3, -1, -1):
-            trends.append({"day": f"Week {4 - w}", "donations": 0, "deliveries": 0, "rescued_meals": 0})
-        for d in donations:
-            dt = _parse_utc_dt(d.get("created_at"))
-            if not dt:
-                continue
-            age_days = max(0, (today_start - dt.replace(hour=0, minute=0, second=0, microsecond=0)).days)
-            if age_days < 28:
-                bucket_idx = 3 - min(3, age_days // 7)
-                trends[bucket_idx]["donations"] += 1
-                trends[bucket_idx]["rescued_meals"] += int(d.get("number_of_meals", 0) or 0)
-                if str(d.get("status", "")).upper() in completed_statuses:
-                    trends[bucket_idx]["deliveries"] += 1
     else:
         for i in range(5, -1, -1):
-            # Shift month cleanly
-            m_year = now.year
-            m_month = now.month - i
+            m_year = now_ist.year
+            m_month = now_ist.month - i
             while m_month <= 0:
                 m_month += 12
                 m_year -= 1
-            m_dt = datetime(m_year, m_month, 1, tzinfo=timezone.utc)
+            m_dt = datetime(m_year, m_month, 1, tzinfo=ist_tz)
             bucket_keys.append(m_dt.strftime("%Y-%m"))
             trends.append({"day": m_dt.strftime("%b"), "month": m_dt.strftime("%Y-%m"), "donations": 0, "deliveries": 0, "rescued_meals": 0})
         for d in donations:
             dt = _parse_utc_dt(d.get("created_at"))
             if not dt:
                 continue
-            key = dt.strftime("%Y-%m")
+            key = dt.astimezone(ist_tz).strftime("%Y-%m")
             if key in bucket_keys:
                 idx = bucket_keys.index(key)
                 trends[idx]["donations"] += 1
@@ -316,6 +318,7 @@ async def get_analytics_dashboard(
         "food_categories": food_category_data,
         "temporal_diurnal_patterns": diurnal_profiles,
         "trends": trends,
+        "trends_timeframe": timeframe,
         "recent_activities": recent_activities,
         "active_deliveries": active_deliveries
     }
