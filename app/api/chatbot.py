@@ -130,9 +130,12 @@ async def chat_with_assistant(
         # English
         "food", "donate", "donation", "donor", "receiver", "volunteer", "ngo",
         "trust", "meal", "hunger", "feed", "relief", "grocery", "fssai",
-        "safety", "hygiene", "fresh", "spoil", "storage", "deliver", "delivery",
-        "pickup", "transport", "track", "gps", "otp", "sos", "emergency",
-        "complaint", "theft", "suspend", "help", "helpline", "hi", "hello", "thanks", "bye",
+        "safety", "safe", "hygiene", "fresh", "spoil", "storage", "cooked", "rice",
+        "biryani", "pulao", "veg", "fruit", "milk", "bread", "water", "expiry", "expire",
+        "pack", "deliver", "delivery", "pickup", "transport", "track", "gps", "otp",
+        "sos", "emergency", "claim", "accept", "reject", "cancel", "assign", "status",
+        "account", "fraud", "review", "star", "complaint", "theft", "suspend",
+        "help", "helpline", "hi", "hello", "thanks", "bye",
         # Kannada (ಕನ್ನಡ)
         "ಆಹಾರ", "ದಾನ", "ದಾನಿ", "ಊಟ", "ಹಸಿವು", "ಪರಿಹಾರ", "ತುರ್ತು", "ಸಂಕಷ್ಟ", "ಸ್ವಯಂಸೇವಕ", "ರಿಸೀವರ್",
         "ಪ್ರವಾಹ", "ಸುರಕ್ಷತೆ", "ಟ್ರ್ಯಾಕ್", "ಡೆಲಿವರಿ", "ಪಿಕಪ್", "ನಮಸ್ಕಾರ", "ಧನ್ಯವಾದ", "ಸಹಾಯ",
