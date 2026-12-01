@@ -84,7 +84,9 @@ class DonationUpdate(BaseModel):
     accepted_by: Optional[str] = None
     accepted_by_name: Optional[str] = None
     assigned_volunteer_id: Optional[str] = None
+    assigned_volunteer_uid: Optional[str] = None
     volunteer_name: Optional[str] = None
+    volunteer_phone: Optional[str] = None
 
 class DonationResponse(DonationBase):
     id: str
@@ -99,7 +101,9 @@ class DonationResponse(DonationBase):
     accepted_by: Optional[str] = None
     accepted_by_name: Optional[str] = None
     assigned_volunteer_id: Optional[str] = None
+    assigned_volunteer_uid: Optional[str] = None
     volunteer_name: Optional[str] = None
+    volunteer_phone: Optional[str] = None
     pickup_otp: Optional[str] = None
     delivery_otp: Optional[str] = None
     handover_otp: Optional[str] = None

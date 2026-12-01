@@ -27,6 +27,13 @@ class ComplaintCreatePayload(BaseModel):
     target_phone: Optional[str] = None
     target_email: Optional[str] = None
     target_uid: Optional[str] = None
+    reported_target_name: Optional[str] = None
+    reported_target_role: Optional[str] = None
+    reported_target_phone: Optional[str] = None
+    reported_target_email: Optional[str] = None
+    reported_target_uid: Optional[str] = None
+    issue_type: Optional[str] = None
+    severity: Optional[str] = None
     ai_fraud_score: Optional[int] = 0
     ai_severity: Optional[str] = "LOW"
     ai_summary: Optional[str] = None
@@ -80,6 +87,38 @@ async def create_complaint(
     order_val = str(clean_data.get("order_id") or clean_data.get("donation_id") or "").strip().lstrip("#")
     don_val = str(clean_data.get("donation_id") or order_val).strip().lstrip("#")
 
+    resolved_t_uid = (clean_data.get("target_uid") or clean_data.get("reported_target_uid") or "").strip()
+    resolved_t_name = (clean_data.get("target_name") or clean_data.get("reported_target_name") or "").strip()
+    resolved_t_role = (clean_data.get("target_role") or clean_data.get("reported_target_role") or "").strip()
+    resolved_t_phone = (clean_data.get("target_phone") or clean_data.get("reported_target_phone") or "").strip()
+    resolved_t_email = (clean_data.get("target_email") or clean_data.get("reported_target_email") or "").strip()
+
+    # Auto-resolve target user from donation/order record when caller only supplies donation_id/order_id
+    if not resolved_t_uid and (don_val or order_val):
+        try:
+            from bson import ObjectId
+            or_conds = []
+            for key_val in {x for x in (don_val, order_val) if x}:
+                or_conds.extend([{"donation_id": key_val}, {"food_order_id": key_val}, {"id": key_val}])
+                try:
+                    if len(key_val) == 24:
+                        or_conds.append({"_id": ObjectId(key_val)})
+                except Exception:
+                    pass
+            don_doc = await mongodb.db.donations.find_one({"$or": or_conds}) if or_conds else None
+            if don_doc:
+                rep_role_l = role.strip().lower()
+                if "donor" in rep_role_l:
+                    resolved_t_uid = str(don_doc.get("assigned_volunteer_uid") or don_doc.get("accepted_by") or "")
+                    resolved_t_name = resolved_t_name or str(don_doc.get("volunteer_name") or don_doc.get("accepted_by_name") or "")
+                    resolved_t_role = resolved_t_role or ("volunteer" if don_doc.get("assigned_volunteer_uid") else "receiver")
+                else:
+                    resolved_t_uid = str(don_doc.get("donor_id") or don_doc.get("donor_uid") or "")
+                    resolved_t_name = resolved_t_name or str(don_doc.get("donor_name") or "")
+                    resolved_t_role = resolved_t_role or "donor"
+        except Exception:
+            pass
+
     doc = {
         "id": cid,
         "complaint_id": cid,
@@ -87,22 +126,23 @@ async def create_complaint(
         "donation_id": don_val,
         "stage": clean_data.get("stage") or "post_delivery",
         "category": clean_data["category"].strip(),
-        "issue_type": clean_data["category"].strip(),
+        "issue_type": (clean_data.get("issue_type") or clean_data["category"]).strip(),
         "description": clean_data["description"].strip(),
         "reporter_name": name,
         "reporter_role": role,
         "reporter_phone": phone,
         "reporter_uid": uid or str(clean_data.get("reporter_uid") or ""),
         "reported_by": f"{name} ({role})",
-        "target_name": (clean_data.get("target_name") or "").strip(),
-        "target_role": (clean_data.get("target_role") or "").strip(),
-        "target_phone": (clean_data.get("target_phone") or "").strip(),
-        "target_email": (clean_data.get("target_email") or "").strip(),
-        "target_uid": (clean_data.get("target_uid") or "").strip(),
+        "target_name": resolved_t_name,
+        "target_role": resolved_t_role,
+        "target_phone": resolved_t_phone,
+        "target_email": resolved_t_email,
+        "target_uid": resolved_t_uid,
         "ai_fraud_score": int(clean_data.get("ai_fraud_score") or 0),
-        "ai_severity": clean_data.get("ai_severity") or "LOW",
+        "ai_severity": clean_data.get("ai_severity") or (str(clean_data.get("severity") or "LOW").upper()),
         "ai_summary": clean_data.get("ai_summary") or "",
         "ai_auto_suspended": bool(clean_data.get("ai_auto_suspended")),
+        "auto_suspended": bool(clean_data.get("ai_auto_suspended")),
         "is_feedback": bool(clean_data.get("is_feedback")),
         "status": "AI_AUTO_SUSPENDED" if clean_data.get("ai_auto_suspended") else ("FEEDBACK" if clean_data.get("is_feedback") else "OPEN"),
         "edited": False,
@@ -119,6 +159,7 @@ async def create_complaint(
 
     doc["ai_fraud_score"] = computed_score
     doc["ai_auto_suspended"] = should_suspend
+    doc["auto_suspended"] = should_suspend
     if should_suspend:
         doc["status"] = "AI_AUTO_SUSPENDED"
         if not doc.get("ai_severity") or doc["ai_severity"] == "LOW":
@@ -150,6 +191,11 @@ async def create_complaint(
         susp_reason = (
             f"AI Fraud Shield Auto-Suspension ({doc['category']} | Risk {computed_score}%): "
             f"{doc['description'][:180]} [Report {cid}]"
+        )
+        doc["suspension_reason"] = susp_reason
+        await mongodb.db.complaints.update_one(
+            {"complaint_id": cid},
+            {"$set": {"suspension_reason": susp_reason, "auto_suspended": True}},
         )
         target_user = await mongodb.db.users.find_one({"$or": t_or}) if t_or else None
         if target_user:
