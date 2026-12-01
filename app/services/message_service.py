@@ -190,18 +190,16 @@ class MessageService:
     async def mark_read(conversation_id: str, user_id: str) -> int:
         db = get_database()
         u_clean = user_id.strip()
-        digits = "".join([c for c in u_clean if c.isdigit()])
+        is_adm = "admin" in u_clean.lower()
+        target_filters: List[Dict[str, Any]] = [{"conversation_id": conversation_id}]
+        if not is_adm:
+            digits = "".join([c for c in u_clean if c.isdigit()])
+            target_filters.append({"recipient_id": u_clean})
+            if len(digits) >= 7:
+                target_filters.append({"recipient_id": {"$regex": digits}})
         query = {
             "$and": [
-                {
-                    "$or": [
-                        {"conversation_id": conversation_id},
-                        {"conversation_id": {"$regex": u_clean, "$options": "i"}},
-                        {"recipient_id": u_clean},
-                        {"recipient_id": "admin"} if "admin" in u_clean.lower() else {"recipient_id": u_clean},
-                        {"recipient_id": {"$regex": digits}} if len(digits) >= 7 else {"recipient_id": u_clean}
-                    ]
-                },
+                {"$or": target_filters},
                 {"read": False}
             ]
         }
@@ -270,12 +268,22 @@ class MessageService:
 
         aliases_a = await resolve_aliases(user_a)
         aliases_b = await resolve_aliases(user_b)
+        canonical_conv_id = generate_conversation_id(user_a, user_b, "GENERAL", context_id)
 
         participant_query = {
             "$or": [
                 {"sender_id": {"$in": aliases_a}, "recipient_id": {"$in": aliases_b}},
                 {"sender_id": {"$in": aliases_b}, "recipient_id": {"$in": aliases_a}},
-                {"conversation_id": {"$regex": f"({user_a}|{user_b})", "$options": "i"}}
+                {"conversation_id": canonical_conv_id},
+                {
+                    "$and": [
+                        {"conversation_id": {"$in": [
+                            generate_conversation_id(a, b)
+                            for a in aliases_a[:5]
+                            for b in aliases_b[:5]
+                        ]}},
+                    ]
+                },
             ]
         }
         if context_id:

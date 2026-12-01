@@ -12,6 +12,7 @@ from fastapi.responses import StreamingResponse
 
 from app.database.mongodb import mongodb
 from app.api.users import is_synthetic_user
+from app.services.donation_service import _dedupe_donation_docs
 from app.ai.analytics.heatmap_aggregator import heatmap_aggregator, HungerHeatmapAggregator
 
 router = APIRouter()
@@ -61,7 +62,7 @@ async def get_analytics_dashboard(
     """
     now = datetime.now(timezone.utc)
 
-    raw_users, donations, assignments, emergencies = [], [], [], []
+    raw_users, raw_donations, assignments, raw_emergencies, raw_emergency_requests = [], [], [], [], []
     if mongodb.db is not None:
         async def _safe_find(coll_name: str, query: dict, proj: dict, limit: int, sort_field: Optional[str] = None):
             try:
@@ -72,7 +73,7 @@ async def get_analytics_dashboard(
             except Exception:
                 return []
 
-        raw_users, donations, assignments, emergencies = await asyncio.gather(
+        raw_users, raw_donations, assignments, raw_emergencies, raw_emergency_requests = await asyncio.gather(
             _safe_find(
                 "users",
                 {"status": {"$ne": "deleted"}, "role": {"$not": {"$regex": "^admin$", "$options": "i"}}},
@@ -82,7 +83,13 @@ async def get_analytics_dashboard(
             _safe_find(
                 "donations",
                 {},
-                {"_id": 1, "id": 1, "title": 1, "food_name": 1, "food_category": 1, "food_type": 1, "category": 1, "quantity": 1, "unit": 1, "number_of_meals": 1, "status": 1, "pickup_location": 1, "created_at": 1, "updated_at": 1},
+                {
+                    "_id": 1, "id": 1, "donation_id": 1, "food_order_id": 1,
+                    "donor_id": 1, "donor_uid": 1, "accepted_by": 1, "accepted_by_name": 1,
+                    "title": 1, "food_name": 1, "food_category": 1, "food_type": 1, "category": 1,
+                    "quantity": 1, "unit": 1, "number_of_meals": 1, "status": 1,
+                    "pickup_location": 1, "created_at": 1, "updated_at": 1,
+                },
                 5000,
                 "created_at",
             ),
@@ -95,20 +102,41 @@ async def get_analytics_dashboard(
             ),
             _safe_find(
                 "emergencies",
-                {},
-                {"_id": 1, "urgency": 1, "severity": 1, "food_type": 1, "number_of_people": 1, "created_at": 1},
+                {"status": {"$nin": ["CANCELLED", "DELETED", "REJECTED", "AUTO_REJECTED"]}},
+                {"_id": 1, "request_id": 1, "urgency": 1, "severity": 1, "food_type": 1, "number_of_people": 1, "status": 1, "created_at": 1},
+                1000,
+                "created_at",
+            ),
+            _safe_find(
+                "emergency_requests",
+                {"status": {"$nin": ["CANCELLED", "DELETED", "REJECTED", "AUTO_REJECTED"]}},
+                {"_id": 1, "request_id": 1, "urgency": 1, "severity": 1, "food_type": 1, "number_of_people": 1, "status": 1, "created_at": 1},
                 1000,
                 "created_at",
             ),
         )
+
+    # Deduplicate donations & emergencies identically to /api/donations and /api/emergencies
+    donations = _dedupe_donation_docs(raw_donations)
+    emergencies = []
+    seen_em_ids = set()
+    for e in (raw_emergencies + raw_emergency_requests):
+        req_id = str(e.get("request_id") or e.get("_id") or "")
+        if req_id and req_id not in seen_em_ids:
+            seen_em_ids.add(req_id)
+            emergencies.append(e)
 
     # Filter out soft-deleted, built-in demo, and synthetic smoke-test accounts consistently with /api/users
     users = [u for u in raw_users if u and not is_synthetic_user(u)]
 
     pending_approvals = len([
         u for u in users
-        if str(u.get("verification_status", "")).upper() in ["PENDING", "UNDER_REVIEW"]
-        or str(u.get("status", "")).lower() in ["pending", "pending_approval"]
+        if str(u.get("status", "")).lower() not in ["suspended", "rejected", "deleted"]
+        and str(u.get("verification_status", "")).upper() not in ["VERIFIED", "APPROVED", "REJECTED", "SUSPENDED"]
+        and (
+            str(u.get("verification_status", "")).upper() in ["PENDING", "UNDER_REVIEW"]
+            or str(u.get("status", "")).lower() in ["pending", "pending_approval"]
+        )
     ])
     suspended_users = len([
         u for u in users
@@ -138,9 +166,17 @@ async def get_analytics_dashboard(
 
     # 2. Donations & Food Categories
     total_food_kg = sum([float(d.get("quantity", 0) or 0) for d in donations if "kg" in str(d.get("unit", "")).lower() or not d.get("unit")])
-    total_meals = sum([int(d.get("number_of_meals", 0) or 0) for d in donations])
-    if total_meals == 0 and total_food_kg > 0:
-        total_meals = int(total_food_kg * 2.5)
+    total_meals = 0
+    for d in donations:
+        explicit_meals = int(d.get("number_of_meals", 0) or 0)
+        qty_val = float(d.get("quantity", 0) or 0)
+        unit_str = str(d.get("unit", "")).lower()
+        if explicit_meals > 0:
+            total_meals += explicit_meals
+        elif "meal" in unit_str:
+            total_meals += int(round(qty_val))
+        else:
+            total_meals += int(round(qty_val * 2.5))
 
     completed_statuses = {"COMPLETED", "DELIVERED", "RECEIVER_CONFIRMED"}
     available_statuses = {"AVAILABLE", "PENDING", "CREATED", "MATCHING", "NEW_DONATION", "UNDER_REVIEW"}
@@ -158,12 +194,11 @@ async def get_analytics_dashboard(
     food_category_data = [{"name": k, "value": v} for k, v in categories.items()]
 
     # 3. Matches & Deliveries
-    completed_deliveries = len([a for a in assignments if str(a.get("status", "")).upper() in completed_statuses])
-    if completed_deliveries == 0:
-        completed_deliveries = len([d for d in donations if str(d.get("status", "")).upper() in completed_statuses])
+    completed_donations = len([d for d in donations if str(d.get("status", "")).upper() in completed_statuses])
+    completed_deliveries = completed_donations
     successful_matches = len([
         d for d in donations
-        if str(d.get("status", "")).upper() in ["MATCHED", "ACCEPTED", "PICKUP_ASSIGNED", "IN_TRANSIT", "PICKED_UP", "COMPLETED", "DELIVERED"]
+        if str(d.get("status", "")).upper() in ["MATCHED", "ACCEPTED", "PICKUP_ASSIGNED", "IN_TRANSIT", "PICKED_UP", "COMPLETED", "DELIVERED", "RECEIVER_CONFIRMED"]
     ])
     failed_matches = len([d for d in donations if str(d.get("status", "")).upper() in ["EXPIRED", "CANCELLED", "REJECTED", "FAILED_PICKUP", "FAILED_DELIVERY"]])
 
