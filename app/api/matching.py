@@ -12,7 +12,8 @@ async def match_donation(donation_id: str, current_user: dict = Depends(get_curr
     Matches donation against active emergencies and registered NGOs based on 
     rules (distance, urgency, compatibility, capacity).
     """
-    if current_user["role"] not in ["DONOR", "NGO", "RELIEF_HUB", "ADMIN"]:
+    role_up = str(current_user.get("role", "")).upper()
+    if role_up not in ["DONOR", "NGO", "FOOD_RECEIVER", "RECEIVER", "RELIEF_HUB", "ADMIN"]:
         raise HTTPException(status_code=403, detail="Not authorized")
 
     matched_ngos = await MatchingEngine.match_donation_to_ngos(donation_id)
@@ -29,7 +30,8 @@ async def match_emergency(request_id: str, current_user: dict = Depends(get_curr
     Returns ranked Available Donations for a specific emergency.
     This works by fetching the emergency and then scoring all available donations against it.
     """
-    if current_user["role"] not in ["NGO", "RELIEF_HUB", "ADMIN"]:
+    role_up = str(current_user.get("role", "")).upper()
+    if role_up not in ["NGO", "FOOD_RECEIVER", "RECEIVER", "RELIEF_HUB", "ADMIN"]:
         raise HTTPException(status_code=403, detail="Not authorized")
 
     from app.database.mongodb import mongodb
@@ -72,7 +74,8 @@ async def aggregate_emergency(request_id: str, current_user: dict = Depends(get_
     """
     Greedy Matching: Aggregates multiple pending donations to fulfill a single large emergency request.
     """
-    if current_user["role"] not in ["NGO", "RELIEF_HUB", "ADMIN"]:
+    role_up = str(current_user.get("role", "")).upper()
+    if role_up not in ["NGO", "FOOD_RECEIVER", "RECEIVER", "RELIEF_HUB", "ADMIN"]:
         raise HTTPException(status_code=403, detail="Not authorized")
 
     result = await MatchingEngine.aggregate_donations_for_emergency(request_id)
