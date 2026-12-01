@@ -112,16 +112,108 @@ async def create_complaint(
         "timestamp": now.isoformat(),
     }
 
+    lower_blob = f"{doc['category']} {doc['description']}".lower()
+    fraud_hits = [k for k in ("fraud", "fake", "scam", "theft", "stolen", "spoiled", "poison", "harass") if k in lower_blob]
+    computed_score = max(int(doc.get("ai_fraud_score") or 0), min(98, 45 + len(fraud_hits) * 20))
+    should_suspend = bool(doc.get("ai_auto_suspended")) or computed_score >= 75
+
+    doc["ai_fraud_score"] = computed_score
+    doc["ai_auto_suspended"] = should_suspend
+    if should_suspend:
+        doc["status"] = "AI_AUTO_SUSPENDED"
+        if not doc.get("ai_severity") or doc["ai_severity"] == "LOW":
+            doc["ai_severity"] = "HIGH_RISK"
+        if not doc.get("ai_summary"):
+            doc["ai_summary"] = f"AI Fraud Shield flagged high-risk violation ({doc['category']}): {', '.join(fraud_hits) or 'severe report'}."
+
     await mongodb.db.complaints.update_one(
         {"complaint_id": cid},
         {"$set": doc},
         upsert=True,
     )
 
+    if should_suspend:
+        t_uid = doc.get("target_uid") or ""
+        t_phone = doc.get("target_phone") or ""
+        t_email = (doc.get("target_email") or "").lower()
+        t_name = doc.get("target_name") or ""
+        t_or = []
+        if t_uid:
+            t_or.append({"firebase_uid": t_uid})
+        if t_phone:
+            t_or.append({"phone": t_phone})
+        if t_email:
+            t_or.append({"email": t_email})
+        if t_name:
+            t_or.append({"name": t_name})
+
+        susp_reason = (
+            f"AI Fraud Shield Auto-Suspension ({doc['category']} | Risk {computed_score}%): "
+            f"{doc['description'][:180]} [Report {cid}]"
+        )
+        target_user = await mongodb.db.users.find_one({"$or": t_or}) if t_or else None
+        if target_user:
+            await mongodb.db.users.update_one(
+                {"_id": target_user["_id"]},
+                {"$set": {
+                    "status": "suspended",
+                    "verification_status": "SUSPENDED",
+                    "suspension_reason": susp_reason,
+                    "permanent_ban": True,
+                    "suspended_at": now,
+                    "suspended_by": "AI Fraud Shield",
+                    "updated_at": now,
+                }},
+            )
+            ban_doc = {
+                "email": (target_user.get("email") or t_email or "").lower(),
+                "phone": target_user.get("phone") or t_phone,
+                "user_uid": target_user.get("firebase_uid") or t_uid,
+                "reason": susp_reason,
+                "complaint_id": cid,
+                "banned_at": now,
+            }
+            await mongodb.db.banned_credentials.insert_one(ban_doc)
+            await mongodb.db.audit_logs.insert_one({
+                "action": "AUTO_FRAUD_SUSPENSION",
+                "entity_type": "USER",
+                "entity_id": str(target_user.get("firebase_uid") or target_user["_id"]),
+                "actor_id": uid,
+                "details": susp_reason,
+                "complaint_id": cid,
+                "timestamp": now,
+            })
+            try:
+                await create_notification(NotificationCreate(
+                    user_id=str(target_user.get("firebase_uid") or target_user["_id"]),
+                    title="Account Suspended by AI Fraud Shield",
+                    message=susp_reason,
+                    type="ACCOUNT_SUSPENDED",
+                    related_entity_id=cid,
+                ))
+            except Exception:
+                pass
+
+        await mongodb.db.anomalies.insert_one({
+            "anomaly_id": f"ANOM-{cid}",
+            "user_id": (target_user.get("firebase_uid") if target_user else t_uid) or t_name or "unknown",
+            "user_name": (target_user.get("name") if target_user else t_name) or "Flagged User",
+            "user_role": (target_user.get("role") if target_user else doc.get("target_role")) or "DONOR",
+            "type": doc["category"],
+            "description": susp_reason,
+            "risk_score": computed_score,
+            "risk_level": "HIGH_RISK",
+            "status": "SUSPENDED",
+            "complaint_id": cid,
+            "order_id": order_val,
+            "detected_at": now.isoformat(),
+            "created_at": now,
+        })
+
     try:
         await create_notification(NotificationCreate(
             user_id="admin",
-            title=f"Issue Report ({cid})",
+            title=f"Issue Report ({cid})" + (" [AUTO-SUSPENDED]" if should_suspend else ""),
             message=f"{name} ({role}) reported '{doc['category']}' on order {order_val or don_val}: {doc['description'][:120]}",
             type="COMPLAINT_ALERT",
             related_entity_id=order_val or cid,
