@@ -131,8 +131,8 @@ async def _find_user(user_id: str):
     return await mongodb.db.users.find_one({"$or": search})
 
 @router.get("/pending-approvals", response_model=List[UserResponse])
-async def get_pending_approvals(current_user: dict = Depends(get_current_user)):
-    """Fetch all users currently awaiting AI & Admin authorization."""
+async def get_pending_approvals(current_user: dict = Depends(require_role(["ADMIN"]))):
+    """Fetch all users currently awaiting AI & Admin authorization (Admin only)."""
     query: Dict[str, Any] = {
         "$or": [
             {"verification_status": {"$in": ["PENDING", "UNDER_REVIEW"]}},

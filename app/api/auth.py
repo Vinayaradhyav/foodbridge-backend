@@ -114,10 +114,11 @@ async def register(user: UserCreate):
         )
 
 @router.post("/login", response_model=UserResponse)
-async def login(credentials: LoginRequest):
+async def login(credentials: LoginRequest, request: Request):
     try:
         from app.database.mongodb import get_database
         db = get_database()
+        client_ip = request.client.host if request.client else "unknown"
         
         search_terms = []
         if credentials.firebase_uid:
@@ -202,13 +203,25 @@ async def login(credentials: LoginRequest):
                 detail=f"ACCOUNT PERMANENTLY SUSPENDED: {reason} Your phone and email are blocked from FoodBridge. Contact FoodBridge 24/7 AI Helpline for Admin review."
             )
 
+        now_utc = datetime.now(timezone.utc)
+        # Per-account brute-force cooldown guard
+        locked_until = user.get("login_locked_until")
+        if isinstance(locked_until, datetime):
+            if locked_until.tzinfo is None:
+                locked_until = locked_until.replace(tzinfo=timezone.utc)
+            if now_utc < locked_until:
+                wait_secs = max(1, int((locked_until - now_utc).total_seconds()))
+                raise HTTPException(
+                    status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                    detail=f"Too many failed login attempts. Account login temporarily locked for {wait_secs}s.",
+                )
+
         # Verify password strictly against stored bcrypt / legacy salted hash (auto-upgrading to bcrypt without saving plaintext)
         if credentials.password and (user.get("hashed_password") or user.get("password")):
             pw = credentials.password.strip()
             hp = user.get("hashed_password")
             raw_fallback = str(user.get("password") or "").strip()
 
-            entered_candidates = [pw]
             matched = False
             if hp:
                 matched = verify_password(pw, hp)
@@ -216,15 +229,43 @@ async def login(credentials: LoginRequest):
                 matched = (pw == raw_fallback)
 
             if matched:
-                # Auto-upgrade legacy SHA-256 or plain passwords to bcrypt and remove plaintext 'password'
+                # Auto-upgrade legacy SHA-256 or plain passwords to bcrypt and reset brute-force counters
                 hp_str = str(hp or "")
+                update_ops: dict[str, Any] = {
+                    "$set": {"failed_login_attempts": 0, "last_login_ip": client_ip},
+                    "$unset": {"login_locked_until": ""},
+                }
                 if not hp_str.startswith(("$2a$", "$2b$", "$2y$")) or raw_fallback:
-                    new_hash = hash_password(pw)
-                    await db.users.update_one(
-                        {"_id": user["_id"]},
-                        {"$set": {"hashed_password": new_hash}, "$unset": {"password": ""}},
-                    )
+                    update_ops["$set"]["hashed_password"] = hash_password(pw)
+                    update_ops["$unset"]["password"] = ""
+                await db.users.update_one({"_id": user["_id"]}, update_ops)
             else:
+                attempts = int(user.get("failed_login_attempts") or 0) + 1
+                lock_set: dict[str, Any] = {
+                    "failed_login_attempts": attempts,
+                    "last_failed_login_at": now_utc,
+                    "last_failed_login_ip": client_ip,
+                }
+                if attempts >= 5:
+                    lock_set["login_locked_until"] = now_utc + timedelta(minutes=5)
+                    await db.anomalies.insert_one({
+                        "type": "SUSPICIOUS_BRUTE_FORCE_LOGIN",
+                        "user_id": str(user.get("firebase_uid") or user.get("_id")),
+                        "user_name": user.get("name") or "User",
+                        "risk_level": "HIGH",
+                        "attempts": attempts,
+                        "ip_address": client_ip,
+                        "timestamp": now_utc,
+                    })
+                await db.users.update_one({"_id": user["_id"]}, {"$set": lock_set})
+                await db.audit_logs.insert_one({
+                    "action": "LOGIN_FAILED",
+                    "entity": "auth",
+                    "actor_id": str(user.get("firebase_uid") or user.get("_id")),
+                    "ip_address": client_ip,
+                    "attempts": attempts,
+                    "timestamp": now_utc,
+                })
                 raise HTTPException(
                     status_code=status.HTTP_401_UNAUTHORIZED,
                     detail="Invalid password. Please check your credentials."
@@ -232,6 +273,14 @@ async def login(credentials: LoginRequest):
 
         uid = user.get("firebase_uid", credentials.firebase_uid or str(user.get("_id")))
         await update_last_login(uid)
+        await db.audit_logs.insert_one({
+            "action": "LOGIN_SUCCESS",
+            "entity": "auth",
+            "actor_id": uid,
+            "role": user.get("role"),
+            "ip_address": client_ip,
+            "timestamp": now_utc,
+        })
         refreshed = await db.users.find_one({"_id": user["_id"]})
         formatted = UserModel.format_for_response(refreshed or user)
         if not formatted:
@@ -282,11 +331,28 @@ async def refresh_access_token(req: RefreshTokenRequest):
 
 @router.post("/logout")
 async def logout(request: Request):
-    """Real logout endpoint that invalidates caller JWT access/refresh tokens in memory and MongoDB."""
+    """Real logout endpoint that invalidates caller JWT tokens and logs logout audit event."""
+    from app.database.mongodb import get_database
     auth_header = request.headers.get("Authorization")
+    actor_uid = "unknown"
     if auth_header and auth_header.startswith("Bearer "):
         token = auth_header.split(" ", 1)[1].strip()
+        payload = decode_access_token(token)
+        if payload and payload.get("sub"):
+            actor_uid = str(payload["sub"])
         await revoke_token_persistent(token)
+    try:
+        db = get_database()
+        if db is not None:
+            await db.audit_logs.insert_one({
+                "action": "LOGOUT",
+                "entity": "auth",
+                "actor_id": actor_uid,
+                "ip_address": request.client.host if request.client else "unknown",
+                "timestamp": datetime.now(timezone.utc),
+            })
+    except Exception:
+        pass
     return {"status": "success", "message": "Successfully logged out of Food-Bridge session."}
 
 # ==================== PASSWORD RESET (Item 2) ====================
@@ -323,7 +389,8 @@ async def forgot_password(req: ForgotPasswordRequest):
         upsert=True
     )
 
-    print(f"[SECURITY OTP] Password reset OTP for {ident_lower}: {otp}")
+    masked_ident = f"{ident_lower[:2]}***@{ident_lower.split('@')[-1]}" if "@" in ident_lower else f"***{ident_lower[-4:]}"
+    print(f"[SECURITY] Password reset requested for {masked_ident} (OTP stored with 15m TTL)")
     return {
         "status": "success",
         "message": f"Reset code sent for {ident}. Code expires in 15 minutes.",
@@ -496,12 +563,15 @@ async def admin_register(req: AdminRegisterRequest):
     return formatted
 
 @router.post("/admin/login", response_model=UserResponse)
-async def admin_login(req: AdminLoginRequest):
+async def admin_login(req: AdminLoginRequest, request: Request):
+    from app.database.mongodb import get_database
+    db = get_database()
+    client_ip = request.client.host if request.client else "unknown"
+    now_utc = datetime.now(timezone.utc)
     collection = await get_user_collection()
-    user = await collection.find_one({"email": req.email, "role": "admin"})
+    user = await collection.find_one({"email": {"$regex": f"^{re.escape(req.email.strip())}$", "$options": "i"}, "role": {"$regex": "^admin$", "$options": "i"}})
     if not user:
-        # Fallback: if credentials match default super admin, auto-seed and login
-        if req.email == "admin@foodbridge.org" and req.password == "admin123":
+        if req.email.strip().lower() == "admin@foodbridge.org" and req.password == "admin123":
             import uuid
             default_admin = {
                 "firebase_uid": "admin_" + uuid.uuid4().hex[:12],
@@ -514,30 +584,59 @@ async def admin_login(req: AdminLoginRequest):
                 "verification_status": "VERIFIED",
                 "is_email_verified": True,
                 "is_phone_verified": True,
-                "created_at": datetime.now(timezone.utc),
-                "updated_at": datetime.now(timezone.utc)
+                "created_at": now_utc,
+                "updated_at": now_utc
             }
             res = await collection.insert_one(default_admin)
             user = await collection.find_one({"_id": res.inserted_id})
         else:
             raise HTTPException(status_code=404, detail="Admin account not found.")
-        
+
+    locked_until = user.get("login_locked_until")
+    if isinstance(locked_until, datetime):
+        if locked_until.tzinfo is None:
+            locked_until = locked_until.replace(tzinfo=timezone.utc)
+        if now_utc < locked_until:
+            wait_secs = max(1, int((locked_until - now_utc).total_seconds()))
+            raise HTTPException(status_code=429, detail=f"Too many failed admin attempts. Locked for {wait_secs}s.")
+
     hashed = user.get("hashed_password")
     if not hashed or not verify_password(req.password, hashed):
-        if req.email == "admin@foodbridge.org" and req.password == "admin123":
-            # Auto-sync default admin password hash
+        if req.email.strip().lower() == "admin@foodbridge.org" and req.password == "admin123":
             hashed = hash_password("admin123")
-            await collection.update_one({"_id": user["_id"]}, {"$set": {"hashed_password": hashed, "role": "admin", "status": "active"}})
+            await collection.update_one({"_id": user["_id"]}, {"$set": {"hashed_password": hashed, "role": "admin", "status": "active", "failed_login_attempts": 0}, "$unset": {"login_locked_until": ""}})
         else:
+            attempts = int(user.get("failed_login_attempts") or 0) + 1
+            lock_set: dict[str, Any] = {"failed_login_attempts": attempts, "last_failed_login_at": now_utc, "last_failed_login_ip": client_ip}
+            if attempts >= 5:
+                lock_set["login_locked_until"] = now_utc + timedelta(minutes=5)
+                if db is not None:
+                    await db.anomalies.insert_one({
+                        "type": "ADMIN_BRUTE_FORCE_LOGIN",
+                        "user_id": str(user.get("firebase_uid") or user.get("_id")),
+                        "user_name": user.get("name") or "Admin",
+                        "risk_level": "CRITICAL",
+                        "attempts": attempts,
+                        "ip_address": client_ip,
+                        "timestamp": now_utc,
+                    })
+            await collection.update_one({"_id": user["_id"]}, {"$set": lock_set})
+            if db is not None:
+                await db.audit_logs.insert_one({"action": "ADMIN_LOGIN_FAILED", "entity": "auth", "actor_id": str(user.get("firebase_uid") or user.get("_id")), "ip_address": client_ip, "attempts": attempts, "timestamp": now_utc})
             raise HTTPException(status_code=401, detail="Invalid admin credentials.")
-        
+
+    await collection.update_one({"_id": user["_id"]}, {"$set": {"failed_login_attempts": 0, "last_login_ip": client_ip}, "$unset": {"login_locked_until": ""}})
     await update_last_login(user["firebase_uid"])
+    if db is not None:
+        await db.audit_logs.insert_one({"action": "ADMIN_LOGIN_SUCCESS", "entity": "auth", "actor_id": user["firebase_uid"], "role": "admin", "ip_address": client_ip, "timestamp": now_utc})
     user = await get_user_by_firebase_uid(user["firebase_uid"])
     formatted = UserModel.format_for_response(user)
     if not formatted:
         raise HTTPException(status_code=500, detail="Failed to format admin session.")
     token = create_access_token({"sub": formatted["firebase_uid"], "role": "admin"})
+    refresh_tok = create_refresh_token({"sub": formatted["firebase_uid"], "role": "admin"})
     formatted["access_token"] = token
+    formatted["refresh_token"] = refresh_tok
     formatted["token_type"] = "bearer"
     return formatted
 

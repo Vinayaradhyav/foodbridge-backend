@@ -119,6 +119,11 @@ async def get_analytics_dashboard(
         if str(u.get("role", "")).upper() == "DONOR"
         and str(u.get("status", "")).lower() not in ["suspended", "rejected"]
     ])
+    total_receivers = len([
+        u for u in users
+        if (str(u.get("role", "")).upper() in ["RECEIVER", "NGO", "TRUST", "FOODBANK", "RELIEFHUB", "FOOD_RECEIVER"] or u.get("receiver_type"))
+        and str(u.get("status", "")).lower() not in ["suspended", "rejected"]
+    ])
     verified_receivers = len([
         u for u in users
         if (str(u.get("role", "")).upper() in ["RECEIVER", "NGO", "TRUST", "FOODBANK", "RELIEFHUB", "FOOD_RECEIVER"] or u.get("receiver_type"))
@@ -138,6 +143,11 @@ async def get_analytics_dashboard(
         total_meals = int(total_food_kg * 2.5)
 
     completed_statuses = {"COMPLETED", "DELIVERED", "RECEIVER_CONFIRMED"}
+    available_statuses = {"AVAILABLE", "PENDING", "CREATED", "MATCHING", "NEW_DONATION", "UNDER_REVIEW"}
+    accepted_statuses = {"MATCHED", "ACCEPTED", "ASSIGNED", "PICKUP_ASSIGNED", "VOLUNTEER_ASSIGNED", "PICKED_UP", "IN_TRANSIT", "ARRIVED"}
+    available_donations = len([d for d in donations if str(d.get("status", "")).upper() in available_statuses])
+    accepted_donations = len([d for d in donations if str(d.get("status", "")).upper() in accepted_statuses])
+    cancelled_donations = len([d for d in donations if str(d.get("status", "")).upper() in {"CANCELLED", "EXPIRED", "REJECTED"}])
     meals_delivered = sum([int(d.get("number_of_meals", 0) or 0) for d in donations if str(d.get("status", "")).upper() in completed_statuses])
     food_qty = f"{total_food_kg:.1f}"
 
@@ -279,15 +289,21 @@ async def get_analytics_dashboard(
             "pending_approvals": pending_approvals,
             "suspended_users": suspended_users,
             "total_donations": len(donations),
+            "available_donations": available_donations,
+            "accepted_donations": accepted_donations,
+            "cancelled_donations": cancelled_donations,
             "total_food_donated": f"{food_qty} kg",
             "food_distributed": f"{food_qty} kg",
             "food_quantity_kg": food_qty,
             "meals_delivered": meals_delivered,
             "meals_rescued": total_meals,
             "active_donors": active_donors,
+            "total_receivers": total_receivers,
             "active_receivers": verified_receivers,
             "verified_receivers": verified_receivers,
+            "verified_ngos": verified_receivers,
             "active_volunteers": active_volunteers,
+            "volunteers": active_volunteers,
             "successful_matches": successful_matches,
             "failed_matches": failed_matches,
             "completed_deliveries": completed_deliveries,

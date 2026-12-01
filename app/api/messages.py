@@ -128,9 +128,32 @@ async def get_donation_private_messages(
 
 @router.get("/sync")
 async def sync_all_messages(
-    limit: int = Query(100, ge=1, le=500)
+    limit: int = Query(100, ge=1, le=500),
+    current_user: dict = Depends(get_current_user),
 ) -> List[Dict[str, Any]]:
-    return await MessageService.get_all_recent(limit=limit)
+    """Synchronize messages with strict caller isolation (Admin gets all; users receive only their own threads)."""
+    recent = await MessageService.get_all_recent(limit=limit)
+    role_up = str(current_user.get("role", "")).upper()
+    if role_up == "ADMIN":
+        return recent
+    caller_aliases = {
+        str(x).strip().lower()
+        for x in (
+            current_user.get("firebase_uid"),
+            current_user.get("id"),
+            current_user.get("_id"),
+            current_user.get("email"),
+            current_user.get("name"),
+        )
+        if x
+    }
+    caller_aliases.update({"all", "broadcast"})
+    return [
+        m
+        for m in recent
+        if str(m.get("sender_id", "")).strip().lower() in caller_aliases
+        or str(m.get("recipient_id", "")).strip().lower() in caller_aliases
+    ]
 
 @router.get("/conversations", response_model=List[ConversationResponse])
 async def list_conversations(
