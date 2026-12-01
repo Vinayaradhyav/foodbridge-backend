@@ -250,7 +250,8 @@ def transcribe_local_fallback(audio_bytes: bytes, filename: str, language: str) 
                 norm = normalize_locale(language)
                 base = get_base_lang(norm)
                 candidate_locales = []
-                for loc in (norm, f"{base}-IN", "en-IN", "en-US", "kn-IN", "hi-IN"):
+                preferred_seq = ("en-IN", "en-US", "en-GB") if base == "en" else (norm, f"{base}-IN", "en-IN", "en-US")
+                for loc in preferred_seq:
                     if loc not in candidate_locales:
                         candidate_locales.append(loc)
 
