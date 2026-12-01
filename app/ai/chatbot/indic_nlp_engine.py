@@ -131,11 +131,11 @@ class IndicNLPEngine:
         # 1. Extract Number of Affected People / Beneficiaries
         people = None
         p_patterns = [
-            r'(?:there\s+are|serving|shelter\s+for|housing|sheltering)\s*(\d+)\s*(?:people|persons|individuals|victims|survivors|refugees|citizens|folks|families|kids|children)?',
+            r'(?:there\s+are|serving|shelter\s+for|housing|sheltering)\s*(\d+)\s*(?:affected\s+|needy\s+|hungry\s+|homeless\s+|displaced\s+|stranded\s+)?(?:people|persons|individuals|victims|survivors|refugees|citizens|folks|families|kids|children)?',
             r'(\d+)\s*(?:ಜನರಿಗೆ|ಜನಕ್ಕೆ|ಜನ|ಮಂದಿಗೆ|ಸಂತ್ರಸ್ತರಿಗೆ|ಮಕ್ಕಳಿಗೆ|victims|survivors|folks|families|peopleಗೆ)',
-            r'(\d+)\s*(?:people|persons|individuals|citizens|victims|survivors|refugees|families|kids|children)',
+            r'(\d+)\s*(?:affected\s+|needy\s+|hungry\s+|homeless\s+|displaced\s+|stranded\s+)?(?:people|persons|individuals|citizens|victims|survivors|refugees|families|kids|children)',
             r'(\d+)\s*(?:लोगों\s*के\s*लिए|लोगों|लोग|व्यक्तियों)',
-            r'(?:for|for\s*about|supporting|help)\s*(\d+)\s*(?:people|persons|victims|families|individuals)?',
+            r'(?:for|for\s*about|supporting|help)\s*(\d+)\s*(?:affected\s+|needy\s+|hungry\s+|homeless\s+|displaced\s+|stranded\s+)?(?:people|persons|victims|families|individuals)?',
         ]
         for pat in p_patterns:
             m = re.search(pat, norm, re.IGNORECASE)

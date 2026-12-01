@@ -129,36 +129,168 @@ async def transcribe_with_openai(audio_bytes: bytes, filename: str, language: st
             "duration_seconds": None,
         }
 
+def _prepare_clean_pcm_wav(audio_bytes: bytes) -> bytes:
+    """Normalizes WAV PCM (mono 16kHz int16, DC-centered, trimmed silence, boosted quiet mic gain) for accurate STT."""
+    try:
+        import io as _io
+        import wave as _wave
+        import numpy as _np
+
+        with _wave.open(_io.BytesIO(audio_bytes), "rb") as wf:
+            n_ch = wf.getnchannels()
+            sw = wf.getsampwidth()
+            sr = wf.getframerate()
+            raw = wf.readframes(wf.getnframes())
+
+        if not raw or sw not in (1, 2, 4):
+            return audio_bytes
+
+        dtype = {1: _np.uint8, 2: _np.int16, 4: _np.int32}[sw]
+        arr = _np.frombuffer(raw, dtype=dtype).astype(_np.float64)
+        if sw == 1:
+            arr = (arr - 128.0) / 128.0
+        elif sw == 2:
+            arr = arr / 32768.0
+        else:
+            arr = arr / 2147483648.0
+
+        if n_ch > 1:
+            arr = arr.reshape(-1, n_ch).mean(axis=1)
+
+        if arr.size == 0:
+            return audio_bytes
+
+        # Remove DC offset
+        arr = arr - _np.mean(arr)
+
+        # Trim dead leading/trailing silence while keeping 250ms padding
+        peak_raw = float(_np.max(_np.abs(arr)))
+        if peak_raw > 0.002:
+            thresh = max(0.006, peak_raw * 0.04)
+            active = _np.where(_np.abs(arr) >= thresh)[0]
+            if active.size > 0:
+                pad = int(sr * 0.25)
+                s_idx = max(0, int(active[0]) - pad)
+                e_idx = min(arr.size, int(active[-1]) + pad)
+                arr = arr[s_idx:e_idx]
+
+        # Resample to 16000 Hz if captured at higher sample rate (e.g., 22050/44100/48000 Hz)
+        target_sr = 16000
+        if sr != target_sr and arr.size > 16:
+            new_len = max(1, int(round(arr.size * (target_sr / float(sr)))))
+            old_x = _np.linspace(0.0, 1.0, arr.size, endpoint=False)
+            new_x = _np.linspace(0.0, 1.0, new_len, endpoint=False)
+            arr = _np.interp(new_x, old_x, arr)
+            sr = target_sr
+
+        # Normalize quiet mobile mic gain smoothly to 80% full scale
+        peak = float(_np.max(_np.abs(arr)))
+        if peak > 0.001:
+            gain = min(18.0, 0.80 / peak)
+            arr = _np.clip(arr * gain, -0.98, 0.98)
+
+        pcm16 = (arr * 32767.0).astype(_np.int16)
+        out_buf = _io.BytesIO()
+        with _wave.open(out_buf, "wb") as out_wf:
+            out_wf.setnchannels(1)
+            out_wf.setsampwidth(2)
+            out_wf.setframerate(sr)
+            out_wf.writeframes(pcm16.tobytes())
+        return out_buf.getvalue()
+    except Exception as norm_err:
+        logger.debug(f"WAV normalization skipped: {norm_err}")
+        return audio_bytes
+
+
+def _split_wav_chunks(wav_bytes: bytes, chunk_sec: float = 6.5, overlap_sec: float = 0.8):
+    """Splits long WAV clips into overlapping segments so Google Web Speech captures full sentences."""
+    import io as _io
+    import wave as _wave
+    with _wave.open(_io.BytesIO(wav_bytes), "rb") as wf:
+        sr = wf.getframerate()
+        n_ch = wf.getnchannels()
+        sw = wf.getsampwidth()
+        n_frames = wf.getnframes()
+        raw = wf.readframes(n_frames)
+    duration = n_frames / float(sr or 16000)
+    if duration <= chunk_sec + 1.0:
+        return [wav_bytes]
+    step = max(1, int((chunk_sec - overlap_sec) * sr))
+    win = int(chunk_sec * sr)
+    bps = n_ch * sw
+    chunks = []
+    pos = 0
+    while pos < n_frames:
+        seg = raw[pos * bps : min(n_frames, pos + win) * bps]
+        if len(seg) > bps * int(sr * 0.4):
+            buf = _io.BytesIO()
+            with _wave.open(buf, "wb") as cwf:
+                cwf.setnchannels(n_ch)
+                cwf.setsampwidth(sw)
+                cwf.setframerate(sr)
+                cwf.writeframes(seg)
+            chunks.append(buf.getvalue())
+        pos += step
+    return chunks or [wav_bytes]
+
+
 def transcribe_local_fallback(audio_bytes: bytes, filename: str, language: str) -> Dict[str, Any]:
-    # 1. Try SpeechRecognition (Google Web Speech API) on WAV / AIFF / FLAC clips
+    # 1. Try SpeechRecognition (Google Web Speech API) on normalized/amplified WAV clips
     if importlib.util.find_spec("speech_recognition") is not None:
         try:
             sr = importlib.import_module("speech_recognition")
             import tempfile
             ext = os.path.splitext(filename or "audio.wav")[1].lower() or ".wav"
             if ext == ".wav":
-                with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tmp:
-                    tmp.write(audio_bytes)
-                    tmp_path = tmp.name
-                try:
-                    recognizer = sr.Recognizer()
-                    with sr.AudioFile(tmp_path) as source:
-                        audio_data = recognizer.record(source)
-                    norm = normalize_locale(language)
-                    text = str(recognizer.recognize_google(audio_data, language=norm)).strip()
-                    if text:
+                clean_wav = _prepare_clean_pcm_wav(audio_bytes)
+                norm = normalize_locale(language)
+                base = get_base_lang(norm)
+                candidate_locales = []
+                for loc in (norm, f"{base}-IN", "en-IN", "en-US", "kn-IN", "hi-IN"):
+                    if loc not in candidate_locales:
+                        candidate_locales.append(loc)
+
+                recognizer = sr.Recognizer()
+                chunks = _split_wav_chunks(clean_wav)
+
+                def _recognize_single(wav_seg: bytes, lang_code: str) -> str:
+                    tmp_path = None
+                    try:
+                        with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tmp:
+                            tmp.write(wav_seg)
+                            tmp_path = tmp.name
+                        with sr.AudioFile(tmp_path) as source:
+                            audio_data = recognizer.record(source)
+                        for attempt in range(2):
+                            try:
+                                out = str(recognizer.recognize_google(audio_data, language=lang_code)).strip()
+                                if out:
+                                    return out
+                            except sr.UnknownValueError:
+                                break
+                            except sr.RequestError as req_err:
+                                logger.info(f"Google STT transient error ({lang_code}, attempt {attempt+1}): {req_err}")
+                                time.sleep(0.25)
+                    finally:
+                        if tmp_path and os.path.exists(tmp_path):
+                            os.remove(tmp_path)
+                    return ""
+
+                for cand_loc in candidate_locales:
+                    parts = []
+                    for ch in chunks:
+                        seg_txt = _recognize_single(ch, cand_loc)
+                        if seg_txt:
+                            parts.append(seg_txt)
+                    merged_txt = " ".join(parts).strip()
+                    if merged_txt:
                         return {
-                            "transcript": text,
-                            "language": norm,
-                            "confidence": 0.90,
-                            "provider": "google_web_speech",
-                            "duration_seconds": round(max(1.0, len(audio_bytes) / 32000.0), 1),
+                            "transcript": merged_txt,
+                            "language": cand_loc,
+                            "confidence": 0.91,
+                            "provider": "google_web_speech_normalized",
+                            "duration_seconds": round(max(1.0, len(clean_wav) / 32000.0), 1),
                         }
-                except Exception as sr_err:
-                    logger.info(f"Google Web Speech fallback could not extract words: {sr_err}")
-                finally:
-                    if os.path.exists(tmp_path):
-                        os.remove(tmp_path)
         except Exception as e:
             logger.warning(f"SpeechRecognition init notice: {e}")
 
