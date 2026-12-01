@@ -1,5 +1,6 @@
 from fastapi import APIRouter, HTTPException, status, Depends
 from typing import List
+from datetime import datetime, timezone
 from app.schemas.assignment import AssignmentCreate, AssignmentUpdate, AssignmentResponse
 from app.services import assignment_service
 from app.services.workflow_service import WorkflowService
@@ -117,3 +118,35 @@ async def verify_delivery_otp(
         otp=payload.delivery_otp,
         proof_url=payload.proof_url
     )
+
+class TelemetryUpdate(BaseModel):
+    latitude: float
+    longitude: float
+    status: str = "IN_TRANSIT"
+    distance_km: float = 0.0
+    eta_mins: float = 0.0
+
+@router.put("/{assignment_id}/telemetry")
+async def update_assignment_telemetry(
+    assignment_id: str,
+    telemetry: TelemetryUpdate,
+    current_user: dict = Depends(get_current_user)
+):
+    """Update live GPS telemetry for an active delivery mission."""
+    from app.database.mongodb import get_database
+    from bson import ObjectId
+    db = get_database()
+    col = db.assignments
+    update_data = {
+        "live_latitude": telemetry.latitude,
+        "live_longitude": telemetry.longitude,
+        "distance_km": telemetry.distance_km,
+        "eta_mins": telemetry.eta_mins,
+        "telemetry_status": telemetry.status,
+        "telemetry_updated_at": datetime.now(timezone.utc)
+    }
+    try:
+        await col.update_one({"_id": ObjectId(assignment_id)}, {"$set": update_data})
+    except Exception:
+        await col.update_one({"$or": [{"donation_id": assignment_id}, {"food_order_id": assignment_id}]}, {"$set": update_data})
+    return {"status": "ok", "telemetry": update_data}

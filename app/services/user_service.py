@@ -15,7 +15,8 @@ async def get_user_collection():
 
 async def get_user_by_email(email: str):
     collection = await get_user_collection()
-    return await collection.find_one({"email": email})
+    clean_e = email.strip()
+    return await collection.find_one({"$or": [{"email": clean_e.lower()}, {"email": {"$regex": f"^{re.escape(clean_e)}$", "$options": "i"}}]})
 
 async def get_user_by_firebase_uid(uid: str):
     collection = await get_user_collection()
@@ -135,8 +136,8 @@ async def create_user(user_data: UserCreate):
     new_user = UserModel.create_new_user(
         firebase_uid=assigned_uid,
         name=user_data.name,
-        email=user_data.email,
-        phone=user_data.phone,
+        email=user_data.email.lower().strip(),
+        phone=(user_data.phone or "").strip(),
         role=user_data.role,
         location=user_data.location,
         receiver_type=user_data.receiver_type

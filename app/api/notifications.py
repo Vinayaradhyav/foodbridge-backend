@@ -16,7 +16,8 @@ router = APIRouter(prefix="/notifications", tags=["Notifications"])
 @router.get("", response_model=List[NotificationResponse])
 async def fetch_notifications(current_user = Depends(get_current_user), limit: int = 50):
     user_id = current_user.get("firebase_uid") or current_user.get("id") or current_user.get("user_id") or str(current_user.get("_id", ""))
-    notifications = await get_user_notifications(str(user_id), limit)
+    role = str(current_user.get("role") or "")
+    notifications = await get_user_notifications(str(user_id), limit, role=role)
     return notifications
 
 @router.get("/admin", response_model=List[NotificationResponse])
@@ -32,9 +33,10 @@ async def fetch_admin_notifications(current_user: dict = Depends(get_current_use
     from datetime import datetime, timezone, timedelta
     import uuid
     
-    # 1. Sync recent important events as admin notifications (strictly respecting admin Clear-All watermark!)
+    # 1. Sync recent important events as admin notifications (strictly respecting admin Clear-All watermark & dismissed IDs!)
     now = datetime.now(timezone.utc)
     recent_threshold = now - timedelta(hours=24)
+    dismissed_admin_ids = set()
     try:
         wm_doc = await mongodb.db.system_settings.find_one({"key": "admin_notifications_cleared_at"})
         if wm_doc and wm_doc.get("timestamp"):
@@ -44,6 +46,9 @@ async def fetch_admin_notifications(current_user: dict = Depends(get_current_use
                     wm_ts = wm_ts.replace(tzinfo=timezone.utc)
                 if wm_ts > recent_threshold:
                     recent_threshold = wm_ts
+        dm_doc = await mongodb.db.system_settings.find_one({"key": "admin_dismissed_notification_ids"})
+        if dm_doc and isinstance(dm_doc.get("ids"), list):
+            dismissed_admin_ids = {str(x) for x in dm_doc["ids"]}
     except Exception:
         pass
     
@@ -51,6 +56,8 @@ async def fetch_admin_notifications(current_user: dict = Depends(get_current_use
     em_cursor = mongodb.db.emergencies.find({"created_at": {"$gte": recent_threshold}})
     async for em in em_cursor:
         notif_id = f"admin_em_{em['_id']}"
+        if notif_id in dismissed_admin_ids:
+            continue
         exists = await mongodb.db.notifications.find_one({"notification_id": notif_id})
         if not exists:
             await mongodb.db.notifications.insert_one({
@@ -68,6 +75,8 @@ async def fetch_admin_notifications(current_user: dict = Depends(get_current_use
     an_cursor = mongodb.db.anomalies.find({"timestamp": {"$gte": recent_threshold}})
     async for an in an_cursor:
         notif_id = f"admin_an_{an['_id']}"
+        if notif_id in dismissed_admin_ids:
+            continue
         exists = await mongodb.db.notifications.find_one({"notification_id": notif_id})
         if not exists:
             await mongodb.db.notifications.insert_one({
@@ -85,6 +94,8 @@ async def fetch_admin_notifications(current_user: dict = Depends(get_current_use
     user_cursor = mongodb.db.users.find({"role": "NGO", "created_at": {"$gte": recent_threshold}})
     async for u in user_cursor:
         notif_id = f"admin_ngo_{u['_id']}"
+        if notif_id in dismissed_admin_ids:
+            continue
         exists = await mongodb.db.notifications.find_one({"notification_id": notif_id})
         if not exists:
             await mongodb.db.notifications.insert_one({
@@ -111,6 +122,8 @@ async def fetch_admin_notifications(current_user: dict = Depends(get_current_use
             msg = f"Donation {str(d['_id'])[:8]} has expired."
             
         notif_id = f"admin_don_{type_str}_{d['_id']}"
+        if notif_id in dismissed_admin_ids:
+            continue
         exists = await mongodb.db.notifications.find_one({"notification_id": notif_id})
         if not exists:
             await mongodb.db.notifications.insert_one({
@@ -135,6 +148,8 @@ async def fetch_admin_notifications(current_user: dict = Depends(get_current_use
             continue  # Do not notify admin of their own outgoing replies
         msg_id_val = m.get("message_id") or str(m.get("_id", "msg"))
         notif_id = f"admin_msg_{msg_id_val}"
+        if notif_id in dismissed_admin_ids:
+            continue
         exists = await mongodb.db.notifications.find_one({"notification_id": notif_id})
         if not exists:
             sender_name = m.get("sender_name") or "Food Donor"
@@ -185,8 +200,17 @@ async def clear_all(current_user: dict = Depends(get_current_user)):
 
 @router.delete("/{notification_id}", status_code=status.HTTP_200_OK)
 async def delete_single_notification(notification_id: str, current_user: dict = Depends(get_current_user)):
+    from app.database.mongodb import mongodb
     target_user_id = current_user.get("firebase_uid") or str(current_user.get("_id", "user"))
     if current_user.get("role", "").upper() == "ADMIN":
         target_user_id = "admin_broadcast"
+        try:
+            await mongodb.db.system_settings.update_one(
+                {"key": "admin_dismissed_notification_ids"},
+                {"$addToSet": {"ids": notification_id}},
+                upsert=True,
+            )
+        except Exception:
+            pass
     await delete_notification(notification_id, target_user_id)
     return {"status": "success", "notification_id": notification_id}

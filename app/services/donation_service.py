@@ -147,10 +147,6 @@ async def _find_donation_doc(donation_id: str):
         clean_id.upper(),
         clean_id.lower(),
     }
-    if four_digits:
-        query_variants.add(f"FB-{four_digits}")
-        query_variants.add(f"#FB-{four_digits}")
-
     or_conditions = []
     for q in query_variants:
         or_conditions.extend([
@@ -158,12 +154,6 @@ async def _find_donation_doc(donation_id: str):
             {"food_order_id": q},
             {"id": q},
             {"order_id": q},
-        ])
-    if four_digits:
-        or_conditions.extend([
-            {"otp": four_digits},
-            {"pickup_otp": four_digits},
-            {"delivery_otp": four_digits},
         ])
 
     return await mongodb.db.donations.find_one({"$or": or_conditions})
@@ -176,14 +166,33 @@ def _extract_four_digits(value: str | None) -> str | None:
     return digits[-4:] if len(digits) >= 4 else None
 
 
+def _derive_type_code(doc: dict) -> str:
+    """Derive a concise alphabetic Donation Type code (e.g., EMG, CKD, PKG, DRY, FRU, BAK, STD)."""
+    if doc.get("is_emergency") or str(doc.get("priority", "")).upper() in {"HIGH", "URGENT", "EMERGENCY", "CRITICAL"}:
+        return "EMG"
+    ft = str(doc.get("food_type") or doc.get("category") or "").strip().lower()
+    if "cook" in ft or "meal" in ft or "hot" in ft or "rice" in ft or "biryani" in ft:
+        return "CKD"
+    if "pack" in ft or "canned" in ft or "box" in ft or "biscuit" in ft:
+        return "PKG"
+    if "dry" in ft or "grain" in ft or "ration" in ft or "flour" in ft:
+        return "DRY"
+    if "fruit" in ft or "veg" in ft or "fresh" in ft:
+        return "FRU"
+    if "bak" in ft or "bread" in ft or "cake" in ft:
+        return "BAK"
+    return "STD"
+
+
 def _derive_canonical_order_and_otp(doc: dict) -> tuple[str, str]:
     """
-    Guarantees every donation has a unique chronological Order ID (`FB-YYYYMMDD-HHMM-XXXX`)
-    and a strictly confidential, independent Rapido-style Handover OTP (`XXXX`)
-    where the OTP NEVER repeats or matches the order ID digits.
+    Guarantees every donation has a clean chronological Order ID (`FB-YYYYMMDD-HHMMSS-<TYPE>`)
+    with Date, Time, and Donation Type (no unnecessary extra random trailing digits),
+    and a strictly confidential, independent 4-digit Handover OTP (`XXXX`).
     """
     raw_order = str(doc.get("food_order_id") or doc.get("order_id") or doc.get("donation_id") or "").strip()
-    
+    type_code = _derive_type_code(doc)
+
     # Check if document already has a distinct, valid 4-digit handover OTP
     existing_otp = None
     for field in ("handover_otp", "pickup_otp", "delivery_otp"):
@@ -192,23 +201,33 @@ def _derive_canonical_order_and_otp(doc: dict) -> tuple[str, str]:
             existing_otp = val
             break
 
-    # Determine canonical order ID
+    # Preserve canonical `FB-YYYYMMDD-HHMMSS-<ALPHA>` or `FB-YYYYMMDD-HHMM-<ALPHA>` if already formatted
     if raw_order.upper().startswith(("FB-", "#FB-")):
-        canonical_order = raw_order.lstrip("#")
+        clean_raw = raw_order.lstrip("#").upper()
+        parts = clean_raw.split("-")
+        if len(parts) == 4 and len(parts[1]) == 8 and parts[1].isdigit() and len(parts[2]) in (4, 6) and parts[2].isdigit() and parts[3].isalpha():
+            canonical_order = clean_raw
+        else:
+            dt = doc.get("created_at") or datetime.now(timezone.utc)
+            if not isinstance(dt, datetime):
+                try:
+                    dt = datetime.fromisoformat(str(dt).replace("Z", "+00:00"))
+                except Exception:
+                    dt = datetime.now(timezone.utc)
+            canonical_order = f"FB-{dt.strftime('%Y%m%d')}-{dt.strftime('%H%M%S')}-{type_code}"
     else:
-        now = datetime.now(timezone.utc)
-        date_str = now.strftime("%Y%m%d")
-        time_str = now.strftime("%H%M")
-        seed = str(doc.get("_id") or doc.get("id") or "foodbridge")
-        digest_num = int(hashlib.sha256(seed.encode("utf-8")).hexdigest(), 16)
-        order_num = (digest_num % 9000) + 1000
-        canonical_order = f"FB-{date_str}-{time_str}-{order_num}"
+        dt = doc.get("created_at") or datetime.now(timezone.utc)
+        if not isinstance(dt, datetime):
+            try:
+                dt = datetime.fromisoformat(str(dt).replace("Z", "+00:00"))
+            except Exception:
+                dt = datetime.now(timezone.utc)
+        canonical_order = f"FB-{dt.strftime('%Y%m%d')}-{dt.strftime('%H%M%S')}-{type_code}"
 
-    # Ensure OTP is an independent, non-repeated PIN (Rapido pickup security principle)
+    # Ensure OTP is an independent cryptographically generated 4-digit PIN
     if existing_otp and not canonical_order.endswith(existing_otp):
         return canonical_order, existing_otp
 
-    # Generate or derive a distinct OTP that strictly does NOT match the order ID suffix
     seed = str(doc.get("_id") or doc.get("id") or "foodbridge_otp")
     digest_num = int(hashlib.sha256((seed + "_secret_handover").encode("utf-8")).hexdigest(), 16)
     derived_otp = str((digest_num % 9000) + 1000)
@@ -217,30 +236,25 @@ def _derive_canonical_order_and_otp(doc: dict) -> tuple[str, str]:
     return canonical_order, derived_otp
 
 
-async def _generate_unique_order_and_otp() -> tuple[str, str]:
+async def _generate_unique_order_and_otp(doc: dict | None = None) -> tuple[str, str]:
     now = datetime.now(timezone.utc)
-    date_str = now.strftime("%Y%m%d")
-    time_str = now.strftime("%H%M")
-    
-    for _ in range(25):
-        seq_num = secrets.randbelow(9000) + 1000
-        candidate_order = f"FB-{date_str}-{time_str}-{seq_num}"
+    type_code = _derive_type_code(doc or {})
+    for offset_sec in range(60):
+        dt = now + timedelta(seconds=offset_sec)
+        date_str = dt.strftime("%Y%m%d")
+        time_str = dt.strftime("%H%M%S")
+        candidate_order = f"FB-{date_str}-{time_str}-{type_code}"
         existing = await mongodb.db.donations.find_one(
-            {"$or": [{"food_order_id": candidate_order}, {"order_id": candidate_order}]},
+            {"$or": [{"food_order_id": candidate_order}, {"order_id": candidate_order}, {"donation_id": candidate_order}]},
             {"_id": 1},
         )
         if not existing:
-            # Independent, non-repeated Rapido-style pickup OTP (never matching order digits)
             otp_num = secrets.randbelow(9000) + 1000
-            while str(otp_num) in candidate_order or str(otp_num) == str(seq_num):
-                otp_num = secrets.randbelow(9000) + 1000
             return candidate_order, str(otp_num)
-            
-    fallback_seq = secrets.randbelow(9000) + 1000
+
+    fallback_tag = secrets.token_hex(1).upper()
     fallback_otp = secrets.randbelow(9000) + 1000
-    while fallback_otp == fallback_seq:
-        fallback_otp = secrets.randbelow(9000) + 1000
-    return f"FB-{date_str}-{time_str}-{fallback_seq}", str(fallback_otp)
+    return f"FB-{now.strftime('%Y%m%d')}-{now.strftime('%H%M%S')}-{type_code}{fallback_tag}", str(fallback_otp)
 
 
 async def _enrich_donation_names(docs: list[dict]) -> list[dict]:
@@ -502,14 +516,18 @@ async def create_donation(donor_id: str, donation) -> dict:
         if qty_val > 0:
             doc["number_of_meals"] = max(1, round(qty_val))
 
-    # Generate unique 4-digit code (Zomato delivery model: FB-XXXX & OTP XXXX)
-    food_order_id, handover_otp = await _generate_unique_order_and_otp()
+    # Generate unique Order ID (FB-YYYYMMDD-HHMMSS-TYPE) & confidential 4-digit OTP
+    food_order_id, handover_otp = await _generate_unique_order_and_otp(doc)
 
     doc["food_order_id"] = food_order_id
     doc["donation_id"] = food_order_id
     doc["pickup_otp"] = handover_otp
     doc["delivery_otp"] = handover_otp
     doc["handover_otp"] = handover_otp
+    doc["otp_verified"] = False
+    doc["failed_otp_attempts"] = 0
+    doc["otp_generated_at"] = now
+    doc["otp_expires_at"] = now + timedelta(hours=12)
     doc["status"] = doc.get("status") or "AVAILABLE"
     doc["created_at"] = now
     doc["updated_at"] = now
@@ -519,6 +537,52 @@ async def create_donation(donor_id: str, donation) -> dict:
     doc["_id"] = result.inserted_id
 
     await log_audit("Donation", doc["id"], "DONATION_CREATED", donor_id, new_status=doc["status"])
+
+    # Broadcast notifications to Receivers & Volunteers in MongoDB Atlas
+    food_title = doc.get("food_name") or doc.get("food_type") or "Cooked Meal"
+    meals_num = doc.get("number_of_meals") or doc.get("quantity") or "Surplus"
+    loc_str = doc.get("pickup_location") or "Mysuru"
+    order_tag = doc.get("food_order_id") or doc.get("donation_id") or doc["id"]
+
+    try:
+        await mongodb.db.notifications.insert_many([
+            {
+                "notification_id": f"notif_rcv_{doc['id']}",
+                "user_id": "receiver",
+                "target_role": "receiver",
+                "title": "🍲 Fresh Surplus Food Available!",
+                "message": f"Fresh surplus {food_title} ({meals_num} meals) is available at {loc_str}. Tap to claim now!",
+                "type": "NEW_DONATION",
+                "related_entity_id": order_tag,
+                "read": False,
+                "created_at": now
+            },
+            {
+                "notification_id": f"notif_vol_{doc['id']}",
+                "user_id": "volunteer",
+                "target_role": "volunteer",
+                "title": "🚴 New Food Delivery Mission Available",
+                "message": f"New food donation {food_title} ({meals_num} meals) ready for pickup at {loc_str}.",
+                "type": "MISSION_ASSIGNED",
+                "related_entity_id": order_tag,
+                "read": False,
+                "created_at": now
+            },
+            {
+                "notification_id": f"notif_dnr_{doc['id']}",
+                "user_id": donor_id,
+                "target_role": "donor",
+                "title": "Donation Live! 🎉",
+                "message": f"Your donation of {food_title} ({meals_num} meals) is now live and broadcasted to nearby verified NGOs.",
+                "type": "DONATION_CREATED",
+                "related_entity_id": order_tag,
+                "read": False,
+                "created_at": now
+            }
+        ])
+    except Exception as notif_err:
+        logger.warning(f"Failed to insert broadcast notifications: {notif_err}")
+
     return _format_donation_response(doc)
 
 
@@ -566,21 +630,68 @@ def _format_donation_response(doc: dict) -> dict:
     doc["longitude"] = lng
     return doc
 
-async def get_donations(status: str | None = None, donor_id: str | None = None, skip: int = 0, limit: int = 100) -> list:
+def redact_donation_otp(doc: dict, current_user: dict | None = None, force_strip: bool = False) -> dict:
+    """
+    Enforces strict OTP privacy:
+    - Volunteers, unauthenticated callers, and unrelated third parties NEVER receive handover/pickup/delivery OTPs.
+    - Only Admin, the owning Donor, and the Assigned Receiver can view the OTP.
+    """
+    if not doc:
+        return doc
+    if force_strip or not current_user:
+        for f in ("pickup_otp", "delivery_otp", "handover_otp", "otp", "otp_delivery"):
+            doc[f] = None
+        return doc
+
+    role = str(current_user.get("role") or "").upper()
+    if role == "ADMIN":
+        return doc
+    if role == "VOLUNTEER":
+        for f in ("pickup_otp", "delivery_otp", "handover_otp", "otp", "otp_delivery"):
+            doc[f] = None
+        return doc
+
+    caller_ids = {
+        str(x).strip()
+        for x in (current_user.get("firebase_uid"), current_user.get("id"), current_user.get("_id"), current_user.get("email"))
+        if x
+    }
+    authorized_owners = {
+        str(x).strip()
+        for x in (
+            doc.get("donor_id"),
+            doc.get("donor_uid"),
+            doc.get("accepted_by"),
+            doc.get("accepted_by_ngo_id"),
+            doc.get("matched_receiver"),
+        )
+        if x
+    }
+    if caller_ids & authorized_owners:
+        return doc
+
+    for f in ("pickup_otp", "delivery_otp", "handover_otp", "otp", "otp_delivery"):
+        doc[f] = None
+    return doc
+
+
+async def get_donations(status: str | None = None, donor_id: str | None = None, skip: int = 0, limit: int = 100, current_user: dict | None = None) -> list:
     query = {}
     if status and status.upper() != "ALL":
-        query["status"] = {"$regex": f"^{status}$", "$options": "i"}
+        query["status"] = {"$regex": f"^{re.escape(status)}$", "$options": "i"}
     if donor_id:
         query["$or"] = [{"donor_id": donor_id}, {"donor_uid": donor_id}]
     cursor = mongodb.db.donations.find(query).sort("created_at", -1).skip(skip).limit(limit)
     docs = await cursor.to_list(length=limit)
-    return await _enrich_donation_names(_dedupe_donation_docs(docs))
+    formatted = await _enrich_donation_names(_dedupe_donation_docs(docs))
+    return [redact_donation_otp(d, current_user=current_user) for d in formatted]
 
-async def get_donations_by_donor(donor_id: str) -> list:
+async def get_donations_by_donor(donor_id: str, current_user: dict | None = None) -> list:
     query = {"$or": [{"donor_id": donor_id}, {"donor_uid": donor_id}]}
     cursor = mongodb.db.donations.find(query).sort("created_at", -1)
     docs = await cursor.to_list(length=1000)
-    return await _enrich_donation_names(_dedupe_donation_docs(docs))
+    formatted = await _enrich_donation_names(_dedupe_donation_docs(docs))
+    return [redact_donation_otp(d, current_user=current_user or {"firebase_uid": donor_id, "role": "DONOR"}) for d in formatted]
 
 async def get_available_for_ngo(ngo_id: str, skip: int = 0, limit: int = 100) -> list:
     # Filter out donations that this NGO has rejected
@@ -595,20 +706,25 @@ async def get_available_for_ngo(ngo_id: str, skip: int = 0, limit: int = 100) ->
     query = {"status": {"$in": ["AVAILABLE", "PENDING", "MATCHING"]}, "_id": {"$nin": rejected_ids}}
     cursor = mongodb.db.donations.find(query).sort("created_at", -1).skip(skip).limit(limit)
     docs = await cursor.to_list(length=limit)
-    return await _enrich_donation_names(_dedupe_donation_docs(docs))
+    formatted = await _enrich_donation_names(_dedupe_donation_docs(docs))
+    # Unclaimed donations must not expose OTPs before acceptance
+    return [redact_donation_otp(d, force_strip=True) for d in formatted]
 
-async def get_ngo_history(ngo_id: str, skip: int = 0, limit: int = 100) -> list:
+async def get_ngo_history(ngo_id: str, skip: int = 0, limit: int = 100, current_user: dict | None = None) -> list:
     query = {"$or": [{"matched_receiver": ngo_id}, {"accepted_by": ngo_id}, {"accepted_by_ngo_id": ngo_id}]}
     cursor = mongodb.db.donations.find(query).sort("created_at", -1).skip(skip).limit(limit)
     docs = await cursor.to_list(length=limit)
-    return await _enrich_donation_names(_dedupe_donation_docs(docs))
+    formatted = await _enrich_donation_names(_dedupe_donation_docs(docs))
+    return [redact_donation_otp(d, current_user=current_user or {"firebase_uid": ngo_id, "role": "FOOD_RECEIVER"}) for d in formatted]
 
-async def get_donation_by_id(donation_id: str) -> dict | None:
+async def get_donation_by_id(donation_id: str, current_user: dict | None = None, include_internal_otp: bool = False) -> dict | None:
     doc = await _find_donation_doc(donation_id)
     if not doc:
         return None
     res = await _enrich_donation_names([doc])
-    return res[0]
+    if include_internal_otp:
+        return res[0]
+    return redact_donation_otp(res[0], current_user=current_user)
 
 async def accept_donation(
     donation_id: str,
@@ -669,10 +785,27 @@ async def accept_donation(
             return res[0]
         raise HTTPException(status_code=409, detail="Donation already accepted by another receiver")
 
+    # Enforce ONE active donation per receiver rule atomically before claiming another donation
+    active_blocking = await mongodb.db.donations.find_one({
+        "_id": {"$ne": doc_id},
+        "$or": [
+            {"accepted_by": ngo_id},
+            {"accepted_by_ngo_id": ngo_id},
+            {"matched_receiver": ngo_id},
+        ],
+        "status": {"$in": list(_ACTIVE_ACCEPTED_STATUSES | {"ARRIVED", "VOLUNTEER_ON_THE_WAY"})},
+    })
+    if active_blocking:
+        active_order = active_blocking.get("food_order_id") or active_blocking.get("donation_id") or str(active_blocking["_id"])
+        raise HTTPException(
+            status_code=409,
+            detail=f"You already have an active donation in progress ({active_order}). Complete or cancel it before accepting another donation.",
+        )
+
     if current_status not in _CLAIMABLE_STATUSES:
         raise HTTPException(status_code=409, detail="Donation no longer available or already accepted")
 
-    # Canonical Zomato Delivery Model: Order ID FB-XXXX & unified 4-digit OTP XXXX
+    # Canonical Order ID & Independent 4-digit Handover OTP
     food_order_id, handover_otp = _derive_canonical_order_and_otp(doc)
     now = datetime.now(timezone.utc)
 
@@ -687,16 +820,18 @@ async def accept_donation(
         "pickup_otp": handover_otp,
         "delivery_otp": handover_otp,
         "handover_otp": handover_otp,
+        "otp_verified": False,
+        "failed_otp_attempts": 0,
         "accepted_at": now,
         "otp_generated_at": now,
-        "otp_expires_at": now + timedelta(hours=6),
+        "otp_expires_at": now + timedelta(hours=12),
         "updated_at": now,
     }
     if volunteer_name:
         update_fields["volunteer_name"] = volunteer_name
 
     result = await mongodb.db.donations.find_one_and_update(
-        {"_id": doc_id, "status": doc.get("status")},
+        {"_id": doc_id, "status": {"$in": list(_CLAIMABLE_STATUSES)}},
         {"$set": update_fields},
         return_document=True,
     )
@@ -776,7 +911,7 @@ async def delete_donation(donation_id: str, donor_id: str):
 async def cancel_donation(donation_id: str, donor_id: str) -> dict:
     doc = await _find_donation_doc(donation_id)
     if not doc:
-        return {"status": "error", "message": "Donation not found"}
+        raise HTTPException(status_code=404, detail="Donation not found")
     now_utc = datetime.now(timezone.utc)
     result = await mongodb.db.donations.find_one_and_update(
         {"_id": doc["_id"]},
@@ -788,7 +923,16 @@ async def cancel_donation(donation_id: str, donor_id: str) -> dict:
         }},
         return_document=True
     )
-    await log_audit("Donation", str(doc["_id"]), "DONATION_CANCELLED", donor_id, old_status=doc.get("status"), new_status="CANCELLED")
+    don_id_str = str(doc["_id"])
+    order_id_str = doc.get("food_order_id") or doc.get("donation_id")
+    ass_or = [{"donation_id": don_id_str}]
+    if order_id_str:
+        ass_or.append({"donation_id": order_id_str})
+    await mongodb.db.assignments.update_many(
+        {"$or": ass_or, "status": {"$nin": ["DELIVERED", "COMPLETED", "CANCELLED"]}},
+        {"$set": {"status": "CANCELLED", "updated_at": now_utc}},
+    )
+    await log_audit("Donation", don_id_str, "DONATION_CANCELLED", donor_id, old_status=doc.get("status"), new_status="CANCELLED")
     res = await _enrich_donation_names([result])
     return res[0]
 

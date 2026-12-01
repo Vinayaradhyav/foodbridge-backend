@@ -68,8 +68,9 @@ app = FastAPI(
 # ==================== RATE LIMITING & SECURITY HEADERS (Item 8) ====================
 @app.middleware("http")
 async def security_and_rate_limit_middleware(request: Request, call_next):
-    # Allow CORS preflight OPTIONS requests to proceed without rate limiting or size limits
-    if request.method == "OPTIONS":
+    # Allow CORS preflight OPTIONS and uptime health probes without IP rate-limit throttling
+    path_lower = request.url.path.lower()
+    if request.method == "OPTIONS" or path_lower in ("/", "/api/health", "/health"):
         return await call_next(request)
 
     # Reject oversized request bodies (> 25 MB)

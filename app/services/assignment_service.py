@@ -80,7 +80,7 @@ async def get_active_assignments():
         "status": {"$in": ["PENDING", "ACCEPTED", "PICKING_UP", "PICKED_UP", "IN_TRANSIT"]}
     }).sort("assigned_at", -1)
     assignments = await cursor.to_list(length=1000)
-    return [AssignmentModel.format_for_response(a) for a in assignments]
+    return [AssignmentModel.format_for_response(a, redact_otp=False) for a in assignments]
 
 async def get_volunteer_history(volunteer_id: str):
     collection = await get_assignment_collection()

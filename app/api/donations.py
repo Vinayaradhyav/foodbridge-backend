@@ -4,7 +4,7 @@ from pydantic import BaseModel
 from app.schemas.donation import DonationCreate, DonationUpdate, DonationResponse
 from app.services import donation_service
 from app.services.workflow_service import WorkflowService
-from app.core.security import get_current_user, require_role
+from app.core.security import get_current_user, get_optional_current_user, require_role
 
 router = APIRouter(prefix="/donations", tags=["Donations"])
 
@@ -21,15 +21,18 @@ async def get_all_donations(
     status: Optional[str] = None,
     donor_id: Optional[str] = None,
     skip: int = 0,
-    limit: int = 100
+    limit: int = 100,
+    current_user: Optional[dict] = Depends(get_optional_current_user),
 ):
-    """Get all public donations (Available to anyone, even unauthenticated)."""
-    return await donation_service.get_donations(status=status, donor_id=donor_id, skip=skip, limit=limit)
+    """Get all public donations (OTPs redacted for unauthorized callers & volunteers)."""
+    return await donation_service.get_donations(
+        status=status, donor_id=donor_id, skip=skip, limit=limit, current_user=current_user
+    )
 
 @router.get("/me", response_model=List[DonationResponse])
 async def get_my_donations(current_user: dict = Depends(require_role(["donor", "admin"]))):
     """Get all donations created by the currently authenticated donor."""
-    return await donation_service.get_donations_by_donor(current_user["firebase_uid"])
+    return await donation_service.get_donations_by_donor(current_user["firebase_uid"], current_user=current_user)
 
 RECEIVER_ROLES = ["ngo", "food_receiver", "receiver", "relief_hub", "admin"]
 
@@ -47,12 +50,15 @@ async def get_ngo_donation_history(
     current_user: dict = Depends(require_role(RECEIVER_ROLES))
 ):
     """Get history of donations accepted by this NGO/Receiver."""
-    return await donation_service.get_ngo_history(current_user["firebase_uid"], skip=skip, limit=limit)
+    return await donation_service.get_ngo_history(current_user["firebase_uid"], skip=skip, limit=limit, current_user=current_user)
 
 @router.get("/{donation_id}", response_model=DonationResponse)
-async def get_donation(donation_id: str):
-    """Get a specific donation by ID."""
-    donation = await donation_service.get_donation_by_id(donation_id)
+async def get_donation(
+    donation_id: str,
+    current_user: Optional[dict] = Depends(get_optional_current_user),
+):
+    """Get a specific donation by ID (OTP strictly redacted for volunteers & public callers)."""
+    donation = await donation_service.get_donation_by_id(donation_id, current_user=current_user)
     if not donation:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Donation not found")
     return donation
@@ -113,39 +119,65 @@ async def verify_donor_pickup_otp(
     current_user: dict = Depends(require_role(["volunteer", "admin"]))
 ):
     """
-    Validates the Donor's 4-digit Pickup OTP when the volunteer arrives at pickup.
-    Transitions donation to PICKED_UP / IN_TRANSIT.
+    Validates the Donor's 4-digit Pickup OTP strictly on backend when the volunteer arrives at pickup.
+    Transitions donation to IN_TRANSIT.
     """
-    doc = await donation_service.get_donation_by_id(donation_id)
+    doc = await donation_service.get_donation_by_id(donation_id, include_internal_otp=True)
     if not doc:
         raise HTTPException(status_code=404, detail="Donation not found")
-        
-    stored_otp = str(doc.get("pickup_otp", "")).strip()
-    order_id = str(doc.get("food_order_id") or doc.get("donation_id") or "").strip()
-    order_digits = "".join(filter(str.isdigit, order_id))
-    order_otp = order_digits[-4:] if len(order_digits) >= 4 else ""
-    provided_otp = str(payload.otp).strip()
 
-    is_valid = (
-        (stored_otp and provided_otp == stored_otp) or
-        (order_otp and provided_otp == order_otp)
-    )
-    if not is_valid:
-        raise HTTPException(status_code=400, detail="Invalid Donor Pickup OTP. Please check the 4-digit code matching the food order ID.")
-        
+    cur_status = str(doc.get("status") or "").upper()
+    if cur_status in {"COMPLETED", "DELIVERED", "CANCELLED", "EXPIRED"}:
+        raise HTTPException(status_code=409, detail=f"Pickup OTP verification blocked: donation is already {cur_status}.")
+
     from app.database.mongodb import mongodb
     from datetime import datetime, timezone
     from bson import ObjectId
+
     now = datetime.now(timezone.utc)
     try:
         f = {"_id": ObjectId(doc["id"])}
     except Exception:
         f = {"$or": [{"donation_id": donation_id}, {"id": donation_id}]}
-    await mongodb.db.donations.update_one(f, {"$set": {"status": "IN_TRANSIT", "picked_up_at": now, "updated_at": now}})
+
+    raw_doc = await mongodb.db.donations.find_one(f)
+    if raw_doc and raw_doc.get("otp_expires_at"):
+        exp = raw_doc["otp_expires_at"]
+        if exp.tzinfo is None:
+            exp = exp.replace(tzinfo=timezone.utc)
+        if now > exp:
+            raise HTTPException(status_code=400, detail="Verification OTP has expired.")
+
+    attempts = int((raw_doc or {}).get("failed_otp_attempts") or 0)
+    if attempts >= 5:
+        raise HTTPException(status_code=429, detail="Too many invalid OTP attempts. Donation OTP is locked for security review.")
+
+    stored_otp = str(doc.get("pickup_otp") or doc.get("handover_otp") or "").strip()
+    provided_otp = str(payload.otp).strip()
+    if not stored_otp or len(provided_otp) != 4 or not provided_otp.isdigit() or provided_otp != stored_otp:
+        await mongodb.db.donations.update_one(
+            f,
+            {"$inc": {"failed_otp_attempts": 1}, "$set": {"updated_at": now}},
+        )
+        raise HTTPException(status_code=400, detail="Invalid Donor Pickup OTP. Ask the donor for their confidential 4-digit handover PIN.")
+
+    await mongodb.db.donations.update_one(
+        f,
+        {
+            "$set": {
+                "status": "IN_TRANSIT",
+                "picked_up_at": now,
+                "pickup_otp_verified_at": now,
+                "pickup_verified_by": current_user.get("firebase_uid"),
+                "failed_otp_attempts": 0,
+                "updated_at": now,
+            }
+        },
+    )
     return {
         "message": "Pickup OTP verified successfully. Food donation is now IN_TRANSIT.",
         "status": "IN_TRANSIT",
-        "food_order_id": doc.get("food_order_id") or doc.get("donation_id")
+        "food_order_id": doc.get("food_order_id") or doc.get("donation_id"),
     }
 
 @router.post("/{donation_id}/verify-delivery-otp")
@@ -155,39 +187,75 @@ async def verify_receiver_delivery_otp(
     current_user: dict = Depends(require_role(["volunteer", "admin", "ngo", "food_receiver", "receiver"]))
 ):
     """
-    Validates the Receiver's 4-digit Delivery OTP when the volunteer hands over food.
-    Transitions donation to COMPLETED.
+    Validates the Receiver's 4-digit Delivery OTP strictly on backend when the volunteer hands over food.
+    Transitions donation to COMPLETED, blocks reuse, enforces attempt limits and expiry.
     """
-    doc = await donation_service.get_donation_by_id(donation_id)
+    doc = await donation_service.get_donation_by_id(donation_id, include_internal_otp=True)
     if not doc:
         raise HTTPException(status_code=404, detail="Donation not found")
-        
-    stored_otp = str(doc.get("delivery_otp") or doc.get("handover_otp") or doc.get("pickup_otp") or "").strip()
-    order_id = str(doc.get("food_order_id") or doc.get("donation_id") or "").strip()
-    order_digits = "".join(filter(str.isdigit, order_id))
-    order_otp = order_digits[-4:] if len(order_digits) >= 4 else ""
-    provided_otp = str(payload.otp).strip()
 
-    is_valid = (
-        (stored_otp and provided_otp == stored_otp) or
-        (order_otp and provided_otp == order_otp)
-    )
-    if not is_valid:
-        raise HTTPException(status_code=400, detail="Invalid Receiver Delivery OTP. Please verify the 4-digit code matching the food order ID.")
-        
     from app.database.mongodb import mongodb
     from datetime import datetime, timezone
     from bson import ObjectId
+
     now = datetime.now(timezone.utc)
     try:
         f = {"_id": ObjectId(doc["id"])}
     except Exception:
         f = {"$or": [{"donation_id": donation_id}, {"id": donation_id}]}
-    await mongodb.db.donations.update_one(f, {"$set": {"status": "COMPLETED", "completed_at": now, "updated_at": now}})
+
+    raw_doc = await mongodb.db.donations.find_one(f) or {}
+    cur_status = str(raw_doc.get("status") or doc.get("status") or "").upper()
+    if cur_status in {"COMPLETED", "DELIVERED"} or raw_doc.get("otp_verified") or raw_doc.get("handover_verified"):
+        raise HTTPException(status_code=409, detail="OTP already verified and cannot be reused after delivery completion.")
+    if cur_status in {"CANCELLED", "EXPIRED"}:
+        raise HTTPException(status_code=400, detail=f"Cannot verify delivery OTP for {cur_status} donation.")
+
+    if raw_doc.get("otp_expires_at"):
+        exp = raw_doc["otp_expires_at"]
+        if exp.tzinfo is None:
+            exp = exp.replace(tzinfo=timezone.utc)
+        if now > exp:
+            raise HTTPException(status_code=400, detail="Delivery OTP has expired.")
+
+    attempts = int(raw_doc.get("failed_otp_attempts") or 0)
+    if attempts >= 5:
+        raise HTTPException(status_code=429, detail="Too many invalid OTP attempts. Delivery verification locked.")
+
+    stored_otp = str(doc.get("delivery_otp") or doc.get("handover_otp") or doc.get("pickup_otp") or "").strip()
+    provided_otp = str(payload.otp).strip()
+    if not stored_otp or len(provided_otp) != 4 or not provided_otp.isdigit() or provided_otp != stored_otp:
+        await mongodb.db.donations.update_one(
+            f,
+            {"$inc": {"failed_otp_attempts": 1}, "$set": {"updated_at": now}},
+        )
+        raise HTTPException(status_code=400, detail="Invalid Receiver Delivery OTP. Ask the receiver for their confidential 4-digit OTP.")
+
+    await mongodb.db.donations.update_one(
+        f,
+        {
+            "$set": {
+                "status": "COMPLETED",
+                "completed_at": now,
+                "otp_verified": True,
+                "otp_verified_at": now,
+                "otp_verified_by": current_user.get("firebase_uid"),
+                "handover_verified": True,
+                "handover_verified_at": now,
+                "failed_otp_attempts": 0,
+                "updated_at": now,
+            }
+        },
+    )
+    order_id = doc.get("food_order_id") or doc.get("donation_id")
+    await mongodb.db.assignments.update_many(
+        {"$or": [{"donation_id": doc["id"]}, *([{"donation_id": order_id}] if order_id else [])]},
+        {"$set": {"status": "DELIVERED", "completed_at": now, "updated_at": now}},
+    )
     return {
         "message": "Delivery OTP verified successfully! Food donation completed.",
         "status": "COMPLETED",
-        "food_order_id": doc.get("food_order_id") or doc.get("donation_id")
+        "food_order_id": order_id,
     }
 
 @router.post("/{donation_id}/complete-handover")

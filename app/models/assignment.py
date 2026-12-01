@@ -24,8 +24,8 @@ class AssignmentModel:
         }
     
     @staticmethod
-    def format_for_response(assignment_doc: Dict[str, Any]) -> Dict[str, Any]:
-        """Convert MongoDB document to Pydantic response format"""
+    def format_for_response(assignment_doc: Dict[str, Any], redact_otp: bool = True) -> Dict[str, Any]:
+        """Convert MongoDB document to Pydantic response format (OTP redacted by default)."""
         if not assignment_doc:
             return None
         
@@ -33,4 +33,8 @@ class AssignmentModel:
         if "_id" in response:
             response["assignment_id"] = str(response["_id"])
             del response["_id"]
+        if redact_otp:
+            for k in ("pickup_otp", "delivery_otp", "handover_otp", "otp", "otp_delivery"):
+                if k in response:
+                    response[k] = None
         return response

@@ -114,23 +114,54 @@ async def send_push_notification(notification: NotificationModel):
     except Exception as e:
         logger.error(f"FCM push notification delivery failed: {e}")
 
-async def get_user_notifications(user_id: str, limit: int = 50) -> List[NotificationModel]:
-    collection = await get_notification_collection()
-    is_adm = "admin" in user_id.lower()
-    cursor = collection.find({
-        "$or": [
-            {"user_id": user_id},
-            {"user_id": "admin_broadcast"} if is_adm else {"user_id": "broadcast"},
-            {"user_id": "admin"} if is_adm else {"user_id": user_id},
-            {"user_id": "all"}
-        ]
-    }).sort("created_at", -1).limit(limit)
-    return [NotificationModel(**doc) async for doc in cursor]
+async def get_user_notifications(user_id: str, limit: int = 50, role: str = "") -> List[NotificationModel]:
+    db = get_database()
+    collection = db["notifications"]
+    is_adm = "admin" in user_id.lower() or role.strip().lower() == "admin"
+    role_lower = role.strip().lower()
+
+    or_terms = [{"user_id": user_id}]
+    if is_adm:
+        or_terms.extend([{"user_id": "admin_broadcast"}, {"user_id": "admin"}, {"user_id": "all"}])
+    else:
+        or_terms.extend([{"user_id": "broadcast"}, {"user_id": "all"}])
+        if role_lower in {"ngo", "food_receiver", "receiver", "relief_hub"}:
+            or_terms.extend([{"user_id": "receiver"}, {"target_role": "receiver"}, {"user_id": "FOOD_RECEIVER"}])
+        elif role_lower == "volunteer":
+            or_terms.extend([{"user_id": "volunteer"}, {"target_role": "volunteer"}, {"user_id": "VOLUNTEER"}])
+        elif role_lower == "donor":
+            or_terms.extend([{"user_id": "donor"}, {"target_role": "donor"}])
+
+    dismissed_ids: set[str] = set()
+    try:
+        dm_cursor = db["dismissed_notifications"].find({"user_id": user_id}, {"notification_id": 1})
+        async for d in dm_cursor:
+            if d.get("notification_id"):
+                dismissed_ids.add(str(d["notification_id"]))
+    except Exception:
+        pass
+
+    cursor = collection.find({"$or": or_terms}).sort("created_at", -1).limit(limit * 2)
+    results: List[NotificationModel] = []
+    async for doc in cursor:
+        nid = str(doc.get("notification_id") or doc.get("_id") or "")
+        if nid in dismissed_ids or str(doc.get("_id") or "") in dismissed_ids:
+            continue
+        results.append(NotificationModel(**doc))
+        if len(results) >= limit:
+            break
+    return results
 
 async def mark_as_read(notification_id: str, user_id: str):
+    from bson import ObjectId
     collection = await get_notification_collection()
+    or_filter = [{"notification_id": notification_id}]
+    try:
+        or_filter.append({"_id": ObjectId(notification_id)})
+    except Exception:
+        pass
     await collection.update_one(
-        {"notification_id": notification_id, "user_id": user_id},
+        {"$or": or_filter},
         {"$set": {"read": True}}
     )
 
@@ -142,16 +173,55 @@ async def mark_all_as_read(user_id: str):
     )
 
 async def delete_notification(notification_id: str, user_id: str) -> bool:
-    collection = await get_notification_collection()
-    f = {"notification_id": notification_id}
-    res = await collection.delete_many(f)
-    return res.deleted_count > 0
+    from bson import ObjectId
+    db = get_database()
+    collection = db["notifications"]
+    try:
+        await db["dismissed_notifications"].update_one(
+            {"user_id": user_id, "notification_id": notification_id},
+            {"$set": {"user_id": user_id, "notification_id": notification_id, "dismissed_at": datetime.utcnow()}},
+            upsert=True,
+        )
+    except Exception:
+        pass
+
+    or_filter = [{"notification_id": notification_id}]
+    try:
+        or_filter.append({"_id": ObjectId(notification_id)})
+    except Exception:
+        pass
+    doc = await collection.find_one({"$or": or_filter})
+    if not doc:
+        return True
+    # Only hard-delete rows targeted specifically to this user/admin; shared broadcasts remain dismissed per-user
+    owner = str(doc.get("user_id") or "")
+    if owner in {user_id, "admin_broadcast", "admin"}:
+        res = await collection.delete_many({"$or": or_filter})
+        return res.deleted_count > 0
+    return True
 
 async def clear_all_notifications(user_id: str) -> int:
-    collection = await get_notification_collection()
+    db = get_database()
+    collection = db["notifications"]
     if user_id == "admin_broadcast" or "admin" in user_id.lower():
         f = {"user_id": {"$in": ["admin_broadcast", "admin"]}}
     else:
         f = {"user_id": user_id}
     res = await collection.delete_many(f)
+    try:
+        # Also mark any visible broadcast notifications as dismissed for this user
+        visible = await collection.find(
+            {"user_id": {"$in": ["broadcast", "all", "receiver", "volunteer", "donor"]}},
+            {"notification_id": 1, "_id": 1},
+        ).to_list(length=500)
+        for v in visible:
+            nid = str(v.get("notification_id") or v.get("_id") or "")
+            if nid:
+                await db["dismissed_notifications"].update_one(
+                    {"user_id": user_id, "notification_id": nid},
+                    {"$set": {"user_id": user_id, "notification_id": nid, "dismissed_at": datetime.utcnow()}},
+                    upsert=True,
+                )
+    except Exception:
+        pass
     return res.deleted_count

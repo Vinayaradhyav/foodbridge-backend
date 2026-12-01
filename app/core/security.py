@@ -13,13 +13,26 @@ logger = logging.getLogger(__name__)
 # JWT Configuration
 JWT_SECRET_KEY = os.getenv("SECRET_KEY", "food-bridge-production-secure-key-2026-x89f7")
 JWT_ALGORITHM = "HS256"
-ACCESS_TOKEN_EXPIRE_MINUTES = 60 * 24 * 7  # 7 days
+ACCESS_TOKEN_EXPIRE_MINUTES = 60 * 24 * 180  # 180 days (6 months of continuous session validity)
 
 security = HTTPBearer()
 security_optional = HTTPBearer(auto_error=False)
 
-# In-memory revoked token set (for immediate logout invalidation)
+# Persistent + In-memory revoked token set (for immediate logout invalidation)
 _revoked_tokens = set()
+REFRESH_TOKEN_EXPIRE_DAYS = 30
+
+def sanitize_no_sql(value: Any) -> Any:
+    """Recursively strips leading '$' MongoDB operator keys from untrusted input."""
+    if isinstance(value, dict):
+        return {
+            str(k): sanitize_no_sql(v)
+            for k, v in value.items()
+            if not str(k).startswith("$")
+        }
+    if isinstance(value, list):
+        return [sanitize_no_sql(item) for item in value]
+    return value
 
 def create_access_token(data: dict, expires_delta: Optional[timedelta] = None) -> str:
     """Generate a cryptographically signed JWT access token."""
@@ -29,9 +42,17 @@ def create_access_token(data: dict, expires_delta: Optional[timedelta] = None) -
         expire = now + expires_delta
     else:
         expire = now + timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES)
-    to_encode.update({"exp": expire, "iat": now, "jti": uuid.uuid4().hex})
+    to_encode.update({"exp": expire, "iat": now, "jti": uuid.uuid4().hex, "type": "access"})
     encoded_jwt = jwt.encode(to_encode, JWT_SECRET_KEY, algorithm=JWT_ALGORITHM)
     return encoded_jwt
+
+def create_refresh_token(data: dict, expires_delta: Optional[timedelta] = None) -> str:
+    """Generate a cryptographically signed JWT refresh token."""
+    to_encode = data.copy()
+    now = datetime.now(timezone.utc)
+    expire = now + (expires_delta or timedelta(days=REFRESH_TOKEN_EXPIRE_DAYS))
+    to_encode.update({"exp": expire, "iat": now, "jti": uuid.uuid4().hex, "type": "refresh"})
+    return jwt.encode(to_encode, JWT_SECRET_KEY, algorithm=JWT_ALGORITHM)
 
 def decode_access_token(token: str) -> Optional[Dict[str, Any]]:
     """Decode and validate a JWT access token."""
@@ -44,15 +65,44 @@ def decode_access_token(token: str) -> Optional[Dict[str, Any]]:
         return None
 
 def revoke_token(token: str):
-    """Blacklist / revoke a token on user logout."""
-    _revoked_tokens.add(token)
+    """Blacklist / revoke a token in memory immediately on user logout."""
+    if token:
+        _revoked_tokens.add(token)
 
-def hash_password(password: str, salt: str = None) -> str:
-    """Secure password hashing using SHA-256 with cryptographically random salt."""
-    if not salt:
-        salt = os.urandom(16).hex()
-    hashed = hashlib.sha256((password + salt).encode('utf-8')).hexdigest()
-    return f"{salt}${hashed}"
+async def revoke_token_persistent(token: str):
+    """Blacklist / revoke a token both in memory and persistently in MongoDB."""
+    if not token:
+        return
+    revoke_token(token)
+    try:
+        from app.database.mongodb import get_database
+        db = get_database()
+        if db is not None:
+            token_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
+            await db.revoked_tokens.update_one(
+                {"token_hash": token_hash},
+                {"$set": {
+                    "token_hash": token_hash,
+                    "revoked_at": datetime.now(timezone.utc),
+                    "expires_at": datetime.now(timezone.utc) + timedelta(days=190),
+                }},
+                upsert=True,
+            )
+    except Exception as e:
+        logger.warning(f"Failed persistent token revocation: {e}")
+
+def hash_password(password: str, salt: Optional[str] = None) -> str:
+    """Secure password hashing using bcrypt (or salted SHA-256 when explicit legacy salt given)."""
+    if salt:
+        hashed = hashlib.sha256((password + salt).encode("utf-8")).hexdigest()
+        return f"{salt}${hashed}"
+    try:
+        import bcrypt
+        return bcrypt.hashpw(password.encode("utf-8"), bcrypt.gensalt(rounds=12)).decode("utf-8")
+    except Exception:
+        gen_salt = os.urandom(16).hex()
+        hashed = hashlib.sha256((password + gen_salt).encode("utf-8")).hexdigest()
+        return f"{gen_salt}${hashed}"
 
 def verify_password(password: str, hashed_password: str) -> bool:
     """Verify raw password against salted SHA-256, bcrypt legacy, or plain hash."""
@@ -113,11 +163,26 @@ def verify_token(credentials: HTTPAuthorizationCredentials = Depends(security)) 
     # 4. Token passed as user identifier
     return token
 
-async def get_current_user(uid: str = Depends(verify_token)) -> dict:
-    """Retrieve current user document from MongoDB Atlas."""
+async def get_current_user(
+    uid: str = Depends(verify_token),
+    credentials: HTTPAuthorizationCredentials = Depends(security),
+) -> dict:
+    """Retrieve current user document from MongoDB Atlas and verify token is not revoked."""
     from app.database.mongodb import get_database
     from bson import ObjectId
     db = get_database()
+
+    if db is not None and credentials and credentials.credentials:
+        raw_token = credentials.credentials
+        token_hash = hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
+        revoked_doc = await db.revoked_tokens.find_one({"token_hash": token_hash}, {"_id": 1})
+        if revoked_doc:
+            _revoked_tokens.add(raw_token)
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Session has been terminated. Please log in again.",
+                headers={"WWW-Authenticate": "Bearer"},
+            )
 
     user = None
     if db is not None:
@@ -193,6 +258,6 @@ async def get_optional_current_user(credentials: Optional[HTTPAuthorizationCrede
         return None
     try:
         uid = verify_token(credentials)
-        return await get_current_user(uid)
+        return await get_current_user(uid, credentials)
     except Exception:
         return None

@@ -183,7 +183,9 @@ class WorkflowService:
                     related_entity_id=assignment_id
                 ))
 
-        return await assignment_col.find_one({"_id": ObjectId(assignment_id)})
+        updated_ass = await assignment_col.find_one({"_id": ObjectId(assignment_id)})
+        from app.models.assignment import AssignmentModel
+        return AssignmentModel.format_for_response(updated_ass, redact_otp=True)
 
     @staticmethod
     async def verify_pickup_otp(assignment_id: str, volunteer_id: str, otp: str, photo_url: str | None = None):
@@ -271,7 +273,9 @@ class WorkflowService:
         # Check completion
         donation_id = assignment.get("donation_id")
         await WorkflowService.check_and_complete_delivery(donation_id, system_user_id=volunteer_id)
-        return await assignment_col.find_one(assign_filter)
+        from app.models.assignment import AssignmentModel
+        updated_ass = await assignment_col.find_one(assign_filter)
+        return AssignmentModel.format_for_response(updated_ass, redact_otp=True)
 
     @staticmethod
     async def verify_delivery_otp(assignment_id: str, volunteer_id: str, otp: str, proof_url: str | None = None):
@@ -285,14 +289,17 @@ class WorkflowService:
             raise HTTPException(status_code=404, detail="Assignment not found")
         if assignment.get("volunteer_id") != volunteer_id and volunteer_id not in ["admin", "master_admin"]:
             raise HTTPException(status_code=403, detail="Not authorized")
+        if str(assignment.get("status") or "").upper() in {"DELIVERED", "COMPLETED"}:
+            raise HTTPException(status_code=409, detail="OTP already verified; assignment already delivered.")
             
-        stored_otp = assignment.get("delivery_otp") or assignment.get("pickup_otp") or assignment.get("handover_otp")
-        if stored_otp and stored_otp != otp:
+        stored_otp = str(assignment.get("delivery_otp") or assignment.get("pickup_otp") or assignment.get("handover_otp") or "").strip()
+        if not stored_otp or str(otp).strip() != stored_otp:
             raise HTTPException(status_code=400, detail="Invalid 4-digit handover OTP")
             
         update_fields = {
             "status": "DELIVERED",
             "delivered_at": datetime.now(timezone.utc),
+            "otp_verified_at": datetime.now(timezone.utc),
             "updated_at": datetime.now(timezone.utc)
         }
         if proof_url:
@@ -317,7 +324,9 @@ class WorkflowService:
             )
             await WorkflowService.check_and_complete_delivery(donation_id, system_user_id=volunteer_id)
             
-        return await assignment_col.find_one({"_id": assignment["_id"]})
+        from app.models.assignment import AssignmentModel
+        updated_ass = await assignment_col.find_one({"_id": assignment["_id"]})
+        return AssignmentModel.format_for_response(updated_ass, redact_otp=True)
 
     @staticmethod
     async def complete_donation_handover(
@@ -349,21 +358,63 @@ class WorkflowService:
         if not donation:
             raise HTTPException(status_code=404, detail="Donation record not found")
 
+        if str(donation.get("status") or "").upper() in {"COMPLETED", "DELIVERED"} or donation.get("otp_verified") or donation.get("handover_verified"):
+            raise HTTPException(status_code=409, detail="OTP already verified; handover cannot be replayed after completion.")
+        if str(donation.get("status") or "").upper() in {"CANCELLED", "EXPIRED"}:
+            raise HTTPException(status_code=400, detail=f"Cannot complete handover for {donation.get('status')} donation.")
+        if donation.get("otp_expires_at"):
+            exp = donation["otp_expires_at"]
+            if exp.tzinfo is None:
+                exp = exp.replace(tzinfo=timezone.utc)
+            if now > exp:
+                raise HTTPException(status_code=400, detail="Verification OTP has expired.")
+
         # Validate 4-digit numeric OTP strictly against the authentic donation delivery OTP
         stored_otp = str(donation.get("handover_otp") or donation.get("delivery_otp") or donation.get("otp_delivery") or donation.get("otp") or "").strip()
         order_id = str(donation.get("food_order_id") or donation.get("donation_id") or "").strip()
-        order_digits = "".join(filter(str.isdigit, order_id))
-        order_otp = order_digits[-4:] if len(order_digits) >= 4 else ""
         clean_otp = otp.strip()
 
-        is_valid = (
-            (stored_otp and clean_otp == stored_otp) or
-            (order_otp and clean_otp == order_otp)
-        )
+        is_valid = bool(stored_otp and len(clean_otp) == 4 and clean_otp.isdigit() and clean_otp == stored_otp)
         if not is_valid:
+            attempts = int(donation.get("failed_otp_attempts") or 0) + 1
+            await donation_col.update_one(
+                {"_id": donation["_id"]},
+                {"$set": {"failed_otp_attempts": attempts, "last_failed_otp": clean_otp, "updated_at": now}}
+            )
+
+            if attempts >= 3:
+                user_col = await get_user_collection()
+                suspend_reason = f"Fraud Alert: 3 consecutive invalid handover OTP attempts on Order {order_id}"
+                try:
+                    await user_col.update_one(
+                        {"$or": [{"_id": ObjectId(user_id)}, {"id": user_id}, {"firebase_uid": user_id}]},
+                        {"$set": {"status": "suspended", "suspension_reason": suspend_reason, "suspended_at": now}}
+                    )
+                except Exception:
+                    await user_col.update_one(
+                        {"$or": [{"id": user_id}, {"firebase_uid": user_id}]},
+                        {"$set": {"status": "suspended", "suspension_reason": suspend_reason, "suspended_at": now}}
+                    )
+
+                db = await get_database()
+                await db.complaints.insert_one({
+                    "complaint_id": f"CMP-OTP-{secrets.randbelow(90000) + 10000}",
+                    "user_id": user_id,
+                    "order_id": order_id,
+                    "type": "VOLUNTEER_FRAUD_SUSPENSION",
+                    "reason": suspend_reason,
+                    "status": "SUSPENDED_BY_AI",
+                    "created_at": now
+                })
+
+                raise HTTPException(
+                    status_code=403,
+                    detail="ACCOUNT SUSPENDED: Multiple invalid OTP entries detected. Your volunteer delivery account has been automatically suspended for fraud security. Contact Admin for review."
+                )
+
             raise HTTPException(
                 status_code=400,
-                detail=f"Invalid handover OTP. The code entered ({clean_otp}) does not match the 4-digit OTP provided by the receiver."
+                detail=f"Invalid handover OTP (Attempt {attempts} of 3). Warning: Entering incorrect OTP 3 times will automatically suspend your account."
             )
 
         # Persist completion and digital evidence in MongoDB
@@ -372,6 +423,10 @@ class WorkflowService:
             "completed_at": now,
             "handover_verified": True,
             "handover_verified_at": now,
+            "otp_verified": True,
+            "otp_verified_at": now,
+            "otp_verified_by": user_id,
+            "failed_otp_attempts": 0,
             "quantity_confirmed": quantity_confirmed,
             "condition_good": condition_good,
             "updated_at": now
@@ -422,6 +477,8 @@ class WorkflowService:
             ))
 
         result["id"] = str(result.pop("_id"))
+        for f in ("pickup_otp", "delivery_otp", "handover_otp", "otp", "otp_delivery"):
+            result.pop(f, None)
         return result
 
     @staticmethod

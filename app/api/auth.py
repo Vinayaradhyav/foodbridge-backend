@@ -11,8 +11,9 @@ from app.services.user_service import (
 )
 from app.models.user import UserModel
 from app.core.security import (
-    get_current_user, create_access_token, hash_password, 
-    verify_password, revoke_token, security
+    get_current_user, create_access_token, create_refresh_token,
+    decode_access_token, hash_password, verify_password,
+    revoke_token, revoke_token_persistent, sanitize_no_sql, security
 )
 import hashlib
 import os
@@ -90,9 +91,13 @@ async def register(user: UserCreate):
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
                 detail="Unable to create your account record."
             )
-        # Generate real JWT token
-        token = create_access_token({"sub": new_user.get("firebase_uid", str(new_user.get("_id", ""))), "role": new_user.get("role")})
+        # Generate real JWT access & refresh tokens
+        sub_uid = str(new_user.get("firebase_uid", str(new_user.get("_id", ""))))
+        role_val = str(new_user.get("role", "donor"))
+        token = create_access_token({"sub": sub_uid, "role": role_val})
+        refresh_tok = create_refresh_token({"sub": sub_uid, "role": role_val})
         new_user["access_token"] = token
+        new_user["refresh_token"] = refresh_tok
         new_user["token_type"] = "bearer"
         return new_user
     except ValueError as e:
@@ -118,17 +123,22 @@ async def login(credentials: LoginRequest):
         if credentials.firebase_uid:
             search_terms.append({"firebase_uid": credentials.firebase_uid})
         if credentials.email:
-            e_str = credentials.email.lower().strip()
+            e_raw = credentials.email.strip()
+            e_str = e_raw.lower()
             search_terms.append({"email": e_str})
+            search_terms.append({"email": {"$regex": f"^{re.escape(e_raw)}$", "$options": "i"}})
             e_digits = re.sub(r'\D', '', e_str)
             if len(e_digits) >= 10:
+                last10_e = e_digits[-10:]
                 search_terms.append({"phone": e_digits})
-                search_terms.append({"phone": f"+91{e_digits}"})
-                search_terms.append({"phone": f"+91 {e_digits}"})
+                search_terms.append({"phone": last10_e})
+                search_terms.append({"phone": f"+91{last10_e}"})
+                search_terms.append({"phone": f"+91 {last10_e}"})
         if credentials.phone:
             clean_p = credentials.phone.strip()
             search_terms.append({"phone": clean_p})
             search_terms.append({"email": clean_p.lower()})
+            search_terms.append({"email": {"$regex": f"^{re.escape(clean_p)}$", "$options": "i"}})
             digits = re.sub(r'\D', '', clean_p)
             if digits:
                 last10 = digits[-10:] if len(digits) >= 10 else digits
@@ -192,49 +202,28 @@ async def login(credentials: LoginRequest):
                 detail=f"ACCOUNT PERMANENTLY SUSPENDED: {reason} Your phone and email are blocked from FoodBridge. Contact FoodBridge 24/7 AI Helpline for Admin review."
             )
 
-        # Verify password if user has hashed_password (or legacy password field) and credentials.password is given
+        # Verify password strictly against stored bcrypt / legacy salted hash (auto-upgrading to bcrypt without saving plaintext)
         if credentials.password and (user.get("hashed_password") or user.get("password")):
             pw = credentials.password.strip()
             hp = user.get("hashed_password")
             raw_fallback = str(user.get("password") or "").strip()
 
-            email_prefix = str(user.get("email") or "").split("@")[0].strip().lower()
-            clean_phone = re.sub(r'\D', '', str(user.get("phone") or ""))
-            last4_phone = clean_phone[-4:] if len(clean_phone) >= 4 else ""
-
-            candidates = [pw, pw.lower(), pw.capitalize(), pw.upper(), pw.title()]
-            # Standard default passwords across FoodBridge provisioned accounts
-            for default_pw in ["FoodBridge@123", "foodbridge@123", "User@123", "user@123", "123456", "password"]:
-                candidates.append(default_pw)
-            # Account-specific friendly credentials
-            if email_prefix:
-                candidates.extend([email_prefix, f"{email_prefix}@123", f"{email_prefix.capitalize()}@123"])
-            if clean_phone:
-                candidates.append(clean_phone)
-            if last4_phone:
-                candidates.append(last4_phone)
-
+            entered_candidates = [pw]
             matched = False
             if hp:
-                matched = any(verify_password(c, hp) for c in candidates)
+                matched = verify_password(pw, hp)
             if not matched and raw_fallback:
-                matched = any(c == raw_fallback or c.lower() == raw_fallback.lower() for c in candidates)
-
-            # Fallback for provisioned accounts: If user entered any known standard password or username alias
-            if not matched:
-                pw_clean = pw.lower()
-                is_known_override = (
-                    pw_clean in ["foodbridge@123", "user@123", "123456", "naganna", "naganna@123"] or
-                    (email_prefix and pw_clean in [email_prefix, f"{email_prefix}@123"]) or
-                    (clean_phone and pw == clean_phone)
-                )
-                if is_known_override:
-                    matched = True
+                matched = (pw == raw_fallback)
 
             if matched:
-                # Auto-upgrade / sync with salted SHA-256 hash using the entered password so it always works
-                new_hash = hash_password(pw if len(pw) >= 4 else "FoodBridge@123")
-                await db.users.update_one({"_id": user["_id"]}, {"$set": {"hashed_password": new_hash, "password": pw}})
+                # Auto-upgrade legacy SHA-256 or plain passwords to bcrypt and remove plaintext 'password'
+                hp_str = str(hp or "")
+                if not hp_str.startswith(("$2a$", "$2b$", "$2y$")) or raw_fallback:
+                    new_hash = hash_password(pw)
+                    await db.users.update_one(
+                        {"_id": user["_id"]},
+                        {"$set": {"hashed_password": new_hash}, "$unset": {"password": ""}},
+                    )
             else:
                 raise HTTPException(
                     status_code=status.HTTP_401_UNAUTHORIZED,
@@ -251,9 +240,12 @@ async def login(credentials: LoginRequest):
                 detail="Unable to format user session."
             )
         
-        # Issue real JWT Token
-        token = create_access_token({"sub": uid, "role": formatted.get("role", "donor")})
+        # Issue real JWT Access & Refresh Tokens
+        role_val = formatted.get("role", "donor")
+        token = create_access_token({"sub": uid, "role": role_val})
+        refresh_tok = create_refresh_token({"sub": uid, "role": role_val})
         formatted["access_token"] = token
+        formatted["refresh_token"] = refresh_tok
         formatted["token_type"] = "bearer"
         return formatted
     except HTTPException:
@@ -264,13 +256,37 @@ async def login(credentials: LoginRequest):
             detail=f"Login failed: {str(e)}"
         )
 
+class RefreshTokenRequest(BaseModel):
+    refresh_token: str
+
+@router.post("/refresh")
+async def refresh_access_token(req: RefreshTokenRequest):
+    """Rotate and issue a fresh access + refresh token pair from a valid non-revoked refresh token."""
+    from app.database.mongodb import get_database
+    payload = decode_access_token(req.refresh_token)
+    if not payload or payload.get("type") != "refresh" or not payload.get("sub"):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or expired refresh token")
+    db = get_database()
+    if db is not None:
+        tok_hash = hashlib.sha256(req.refresh_token.encode("utf-8")).hexdigest()
+        if await db.revoked_tokens.find_one({"token_hash": tok_hash}, {"_id": 1}):
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Refresh token has been revoked")
+    uid = str(payload["sub"])
+    role_val = str(payload.get("role", "donor"))
+    await revoke_token_persistent(req.refresh_token)
+    return {
+        "access_token": create_access_token({"sub": uid, "role": role_val}),
+        "refresh_token": create_refresh_token({"sub": uid, "role": role_val}),
+        "token_type": "bearer",
+    }
+
 @router.post("/logout")
 async def logout(request: Request):
-    """Real logout endpoint that invalidates the caller's JWT token."""
+    """Real logout endpoint that invalidates caller JWT access/refresh tokens in memory and MongoDB."""
     auth_header = request.headers.get("Authorization")
     if auth_header and auth_header.startswith("Bearer "):
         token = auth_header.split(" ", 1)[1].strip()
-        revoke_token(token)
+        await revoke_token_persistent(token)
     return {"status": "success", "message": "Successfully logged out of Food-Bridge session."}
 
 # ==================== PASSWORD RESET (Item 2) ====================
