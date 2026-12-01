@@ -516,6 +516,27 @@ async def create_donation(donor_id: str, donation) -> dict:
         if qty_val > 0:
             doc["number_of_meals"] = max(1, round(qty_val))
 
+    # Normalize veg_nonveg and accurately auto-detect Egg / Meat dishes (never label Egg Rice as Vegetarian)
+    raw_diet = str(doc.get("veg_nonveg") or "").strip()
+    food_text = " ".join([
+        str(doc.get("food_name") or ""),
+        str(doc.get("food_type") or ""),
+        str(doc.get("category") or ""),
+        str(doc.get("description") or ""),
+    ]).lower()
+    non_veg_pattern = re.compile(
+        r"\b(egg|eggs|omelette|omelet|bhurji|chicken|mutton|lamb|fish|prawn|prawns|shrimp|crab|meat|keema|beef|pork|non[-\s]?veg|non[-\s]?vegetarian)\b",
+        re.IGNORECASE,
+    )
+    if "non" in raw_diet.lower() or "egg" in raw_diet.lower():
+        doc["veg_nonveg"] = "Non-Vegetarian"
+    elif non_veg_pattern.search(food_text):
+        doc["veg_nonveg"] = "Non-Vegetarian"
+    elif raw_diet:
+        doc["veg_nonveg"] = "Vegetarian" if "veg" in raw_diet.lower() else raw_diet
+    else:
+        doc["veg_nonveg"] = "Vegetarian"
+
     # Generate unique Order ID (FB-YYYYMMDD-HHMMSS-TYPE) & confidential 4-digit OTP
     food_order_id, handover_otp = await _generate_unique_order_and_otp(doc)
 
@@ -732,6 +753,7 @@ async def accept_donation(
     volunteer_name: str | None = None,
     target_status: str | None = None,
     ngo_name: str | None = None,
+    delivery_mode: str | None = None,
 ) -> dict:
     doc = await _find_donation_doc(donation_id)
     if not doc:
@@ -748,7 +770,15 @@ async def accept_donation(
         )
         resolved_ngo_name = (ngo_user.get("name") if ngo_user else None) or ngo_id
 
+    is_own_vehicle = (
+        str(delivery_mode or "").upper() == "RECEIVER_OWN_VEHICLE"
+        or "own vehicle" in str(volunteer_name or "").lower()
+    )
+
     desired_status = (target_status or "MATCHED").upper()
+    if is_own_vehicle and desired_status == "IN_TRANSIT":
+        # Own-vehicle receivers must collect from donor with Donor's Pickup OTP first (ACCEPTED -> IN_TRANSIT)
+        desired_status = "ACCEPTED"
     if desired_status not in {"MATCHED", "ACCEPTED", "IN_TRANSIT"}:
         desired_status = "MATCHED"
 
@@ -820,6 +850,8 @@ async def accept_donation(
         "pickup_otp": handover_otp,
         "delivery_otp": handover_otp,
         "handover_otp": handover_otp,
+        "is_own_vehicle": is_own_vehicle,
+        **({"delivery_mode": delivery_mode} if delivery_mode else {}),
         "otp_verified": False,
         "failed_otp_attempts": 0,
         "accepted_at": now,

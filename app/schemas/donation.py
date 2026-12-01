@@ -103,6 +103,8 @@ class DonationResponse(DonationBase):
     pickup_otp: Optional[str] = None
     delivery_otp: Optional[str] = None
     handover_otp: Optional[str] = None
+    delivery_mode: Optional[str] = None
+    is_own_vehicle: Optional[bool] = None
     rejected_by: Optional[list[str]] = []
 
     model_config = ConfigDict(from_attributes=True)

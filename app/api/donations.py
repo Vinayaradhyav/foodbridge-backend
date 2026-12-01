@@ -67,6 +67,7 @@ class AcceptDonationPayload(BaseModel):
     volunteer_name: Optional[str] = None
     status: Optional[str] = None
     ngo_name: Optional[str] = None
+    delivery_mode: Optional[str] = None
 
 @router.post("/{donation_id}/accept", response_model=DonationResponse)
 async def accept_donation(
@@ -81,6 +82,7 @@ async def accept_donation(
         volunteer_name=payload.volunteer_name if payload else None,
         target_status=payload.status if payload else None,
         ngo_name=(payload.ngo_name if payload and payload.ngo_name else current_user.get("name")),
+        delivery_mode=payload.delivery_mode if payload else None,
     )
 
 @router.put("/{donation_id}/reject", response_model=DonationResponse)
@@ -116,15 +118,34 @@ class OtpVerificationPayload(BaseModel):
 async def verify_donor_pickup_otp(
     donation_id: str,
     payload: OtpVerificationPayload,
-    current_user: dict = Depends(require_role(["volunteer", "admin"]))
+    current_user: dict = Depends(require_role(["volunteer", "admin", "ngo", "food_receiver", "receiver", "relief_hub"]))
 ):
     """
-    Validates the Donor's 4-digit Pickup OTP strictly on backend when the volunteer arrives at pickup.
+    Validates the Donor's 4-digit Pickup OTP strictly on backend when the volunteer or own-vehicle receiver arrives at donor pickup.
     Transitions donation to IN_TRANSIT.
     """
     doc = await donation_service.get_donation_by_id(donation_id, include_internal_otp=True)
     if not doc:
         raise HTTPException(status_code=404, detail="Donation not found")
+
+    caller_role = str(current_user.get("role") or "").lower()
+    if caller_role in {"ngo", "food_receiver", "receiver", "relief_hub"}:
+        caller_uid = str(current_user.get("firebase_uid") or current_user.get("id") or "")
+        accepted_match = caller_uid and caller_uid in {
+            str(doc.get("accepted_by") or ""),
+            str(doc.get("accepted_by_ngo_id") or ""),
+            str(doc.get("matched_receiver") or ""),
+        }
+        is_own = (
+            bool(doc.get("is_own_vehicle"))
+            or str(doc.get("delivery_mode") or "").upper() in {"RECEIVER_OWN_VEHICLE", "DONOR_DELIVERY"}
+            or "own vehicle" in str(doc.get("volunteer_name") or "").lower()
+        )
+        if not accepted_match or not is_own:
+            raise HTTPException(
+                status_code=403,
+                detail="Only the assigned volunteer, own-vehicle receiver, or admin can verify Donor Pickup OTP.",
+            )
 
     cur_status = str(doc.get("status") or "").upper()
     if cur_status in {"COMPLETED", "DELIVERED", "CANCELLED", "EXPIRED"}:
@@ -254,6 +275,93 @@ async def verify_receiver_delivery_otp(
     )
     return {
         "message": "Delivery OTP verified successfully! Food donation completed.",
+        "status": "COMPLETED",
+        "food_order_id": order_id,
+    }
+
+
+@router.post("/{donation_id}/complete-own-delivery")
+async def complete_own_vehicle_delivery(
+    donation_id: str,
+    current_user: dict = Depends(require_role(RECEIVER_ROLES)),
+):
+    """
+    Completes delivery directly (no second delivery OTP needed) when the Receiver collected
+    using Own Vehicle or Donor Self-Delivery and has already passed donor pickup (IN_TRANSIT).
+    """
+    doc = await donation_service.get_donation_by_id(donation_id, include_internal_otp=True)
+    if not doc:
+        raise HTTPException(status_code=404, detail="Donation not found")
+
+    from app.database.mongodb import mongodb
+    from datetime import datetime, timezone
+    from bson import ObjectId
+
+    caller_uid = str(current_user.get("firebase_uid") or current_user.get("id") or "")
+    caller_role = str(current_user.get("role") or "").lower()
+    accepted_match = caller_uid and caller_uid in {
+        str(doc.get("accepted_by") or ""),
+        str(doc.get("accepted_by_ngo_id") or ""),
+        str(doc.get("matched_receiver") or ""),
+    }
+    if caller_role != "admin" and not accepted_match:
+        raise HTTPException(status_code=403, detail="Only the accepting receiver or admin can complete this own-vehicle delivery.")
+
+    is_own_or_donor = (
+        bool(doc.get("is_own_vehicle"))
+        or str(doc.get("delivery_mode") or "").upper() in {"RECEIVER_OWN_VEHICLE", "DONOR_DELIVERY"}
+        or "own vehicle" in str(doc.get("volunteer_name") or "").lower()
+        or "donor self-delivery" in str(doc.get("volunteer_name") or "").lower()
+    )
+    if not is_own_or_donor:
+        raise HTTPException(
+            status_code=400,
+            detail="Volunteer delivery requires Receiver 4-digit Handover OTP verification.",
+        )
+
+    cur_status = str(doc.get("status") or "").upper()
+    if cur_status in {"COMPLETED", "DELIVERED"}:
+        return {
+            "message": "Delivery already completed.",
+            "status": "COMPLETED",
+            "food_order_id": doc.get("food_order_id") or doc.get("donation_id"),
+        }
+    if cur_status in {"AVAILABLE", "PENDING", "MATCHING", "MATCHED", "ACCEPTED"}:
+        raise HTTPException(
+            status_code=400,
+            detail="Please collect the food from the donor using the Donor's 4-digit Pickup OTP before marking delivery complete.",
+        )
+    if cur_status in {"CANCELLED", "EXPIRED"}:
+        raise HTTPException(status_code=400, detail=f"Cannot complete {cur_status} donation.")
+
+    now = datetime.now(timezone.utc)
+    try:
+        f = {"_id": ObjectId(doc["id"])}
+    except Exception:
+        f = {"$or": [{"donation_id": donation_id}, {"id": donation_id}]}
+
+    await mongodb.db.donations.update_one(
+        f,
+        {
+            "$set": {
+                "status": "COMPLETED",
+                "completed_at": now,
+                "otp_verified": True,
+                "otp_verified_at": now,
+                "handover_verified": True,
+                "handover_verified_at": now,
+                "completed_by_own_vehicle": True,
+                "updated_at": now,
+            }
+        },
+    )
+    order_id = doc.get("food_order_id") or doc.get("donation_id")
+    await mongodb.db.assignments.update_many(
+        {"$or": [{"donation_id": doc["id"]}, *([{"donation_id": order_id}] if order_id else [])]},
+        {"$set": {"status": "DELIVERED", "completed_at": now, "updated_at": now}},
+    )
+    return {
+        "message": "Own-vehicle delivery marked COMPLETED!",
         "status": "COMPLETED",
         "food_order_id": order_id,
     }

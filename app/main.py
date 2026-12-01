@@ -20,10 +20,10 @@ logging.basicConfig(level=logging.INFO)
 # ==================== RATE LIMITING CONFIGURATION (Item 8) ====================
 RATE_LIMIT_WINDOW = 60  # seconds
 LIMITS = {
-    "auth": 20,         # login, register, token refresh
-    "sensitive": 10,    # password reset, verify email
-    "ai": 30,           # image analysis, caption check, matching
-    "general": 150      # general reading/browsing
+    "auth": 30,         # login, register, token refresh
+    "sensitive": 15,    # password reset, verify email
+    "ai": 60,           # image analysis, caption check, matching
+    "general": 400      # general reading/browsing
 }
 
 _ip_timestamps = {
@@ -129,7 +129,7 @@ app = FastAPI(
 async def security_and_rate_limit_middleware(request: Request, call_next):
     # Allow CORS preflight OPTIONS and uptime health probes without IP rate-limit throttling
     path_lower = request.url.path.lower()
-    if request.method == "OPTIONS" or path_lower in ("/", "/api/health", "/health"):
+    if request.method == "OPTIONS" or path_lower in ("/", "/api/health", "/health", "/api/ready"):
         return await call_next(request)
 
     # Reject oversized request bodies (> 25 MB)
@@ -140,7 +140,12 @@ async def security_and_rate_limit_middleware(request: Request, call_next):
             content={"detail": "Payload too large. Maximum allowed size is 25MB."}
         )
 
-    client_ip = request.client.host if request.client else "unknown"
+    forwarded_for = request.headers.get("x-forwarded-for", "")
+    client_ip = (
+        forwarded_for.split(",")[0].strip()
+        if forwarded_for
+        else (request.client.host if request.client else "unknown")
+    )
     path = request.url.path.lower()
     now = time.time()
 
@@ -368,6 +373,7 @@ from app.api.messages import router as messages_router
 from app.api.caption_checker import router as caption_checker_router
 from app.api.backup import router as backup_router
 from app.api.stt import router as stt_router
+from app.api.complaints import router as complaints_router
 
 
 
@@ -400,6 +406,7 @@ app.include_router(audit_router, prefix="/api")
 app.include_router(backup_router, prefix="/api")
 app.include_router(stt_router, prefix="/api")
 app.include_router(stt_router, prefix="/api/v1")
+app.include_router(complaints_router, prefix="/api")
 
 # ==================== STATIC FILE MOUNT (Permanent Uploaded Donation Photos) ====================
 import os

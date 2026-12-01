@@ -130,7 +130,39 @@ async def transcribe_with_openai(audio_bytes: bytes, filename: str, language: st
         }
 
 def transcribe_local_fallback(audio_bytes: bytes, filename: str, language: str) -> Dict[str, Any]:
-    # Check if faster-whisper or whisper is installed dynamically to prevent static import warnings
+    # 1. Try SpeechRecognition (Google Web Speech API) on WAV / AIFF / FLAC clips
+    if importlib.util.find_spec("speech_recognition") is not None:
+        try:
+            sr = importlib.import_module("speech_recognition")
+            import tempfile
+            ext = os.path.splitext(filename or "audio.wav")[1].lower() or ".wav"
+            if ext == ".wav":
+                with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tmp:
+                    tmp.write(audio_bytes)
+                    tmp_path = tmp.name
+                try:
+                    recognizer = sr.Recognizer()
+                    with sr.AudioFile(tmp_path) as source:
+                        audio_data = recognizer.record(source)
+                    norm = normalize_locale(language)
+                    text = str(recognizer.recognize_google(audio_data, language=norm)).strip()
+                    if text:
+                        return {
+                            "transcript": text,
+                            "language": norm,
+                            "confidence": 0.90,
+                            "provider": "google_web_speech",
+                            "duration_seconds": round(max(1.0, len(audio_bytes) / 32000.0), 1),
+                        }
+                except Exception as sr_err:
+                    logger.info(f"Google Web Speech fallback could not extract words: {sr_err}")
+                finally:
+                    if os.path.exists(tmp_path):
+                        os.remove(tmp_path)
+        except Exception as e:
+            logger.warning(f"SpeechRecognition init notice: {e}")
+
+    # 2. Check if faster-whisper or whisper is installed dynamically
     if importlib.util.find_spec("faster_whisper") is not None:
         try:
             fw_mod = importlib.import_module("faster_whisper")
@@ -182,27 +214,13 @@ def transcribe_local_fallback(audio_bytes: bytes, filename: str, language: str) 
         except Exception:
             pass
 
-    # Lightweight deterministic heuristic fallback for test audio & environments without speech binaries
+    # No recognized speech available (return empty transcript instead of fabricated text)
     file_size = len(audio_bytes)
-    ext = os.path.splitext(filename or "")[1].lower().replace(".", "") or "m4a"
-    base_lang = get_base_lang(language)
-    
-    # If audio contains recognizable mock or payload header
-    default_text = "Emergency food relief requested for community kitchen."
-    if base_lang == "kn":
-        default_text = "ತುರ್ತು ಆಹಾರ ಸಹಾಯ ಬೇಕಾಗಿದೆ."
-    elif base_lang == "hi":
-        default_text = "आपातकालीन भोजन सहायता की आवश्यकता है।"
-    elif base_lang == "ta":
-        default_text = "அவசர உணவு உதவி தேவைப்படுகிறது."
-    elif base_lang == "te":
-        default_text = "అత్యవసర ఆహార సహాయం అవసరం."
-
     return {
-        "transcript": default_text,
+        "transcript": "",
         "language": normalize_locale(language),
-        "confidence": 0.82,
-        "provider": "indic_fallback_engine",
+        "confidence": 0.0,
+        "provider": "no_speech_detected",
         "duration_seconds": round(max(1.0, file_size / 32000.0), 1),
     }
 
