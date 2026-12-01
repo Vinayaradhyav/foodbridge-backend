@@ -220,6 +220,21 @@ async def create_complaint(
                 "banned_at": now,
             }
             await mongodb.db.banned_credentials.insert_one(ban_doc)
+            target_uid_clean = str(target_user.get("firebase_uid") or t_uid or "")
+            if target_uid_clean:
+                await mongodb.db.donations.update_many(
+                    {
+                        "$or": [{"donor_id": target_uid_clean}, {"donor_uid": target_uid_clean}],
+                        "status": {"$nin": ["COMPLETED", "DELIVERED", "CANCELLED"]},
+                    },
+                    {
+                        "$set": {
+                            "status": "CANCELLED",
+                            "cancellation_reason": susp_reason,
+                            "updated_at": now,
+                        }
+                    },
+                )
             await mongodb.db.audit_logs.insert_one({
                 "action": "AUTO_FRAUD_SUSPENSION",
                 "entity_type": "USER",
