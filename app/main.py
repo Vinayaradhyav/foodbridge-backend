@@ -375,6 +375,7 @@ from app.api.backup import router as backup_router
 from app.api.stt import router as stt_router
 from app.api.complaints import router as complaints_router
 from app.api.reviews import router as reviews_router
+from app.api.requests import router as requests_router
 
 
 
@@ -409,6 +410,7 @@ app.include_router(stt_router, prefix="/api")
 app.include_router(stt_router, prefix="/api/v1")
 app.include_router(complaints_router, prefix="/api")
 app.include_router(reviews_router, prefix="/api")
+app.include_router(requests_router, prefix="/api")
 
 # ==================== STATIC FILE MOUNT (Permanent Uploaded Donation Photos) ====================
 import os

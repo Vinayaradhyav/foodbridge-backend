@@ -412,6 +412,40 @@ class EmergencyService:
         return None
 
     @staticmethod
+    async def reject_emergency(request_id: str, reason: str = "Rejected by administrator") -> bool:
+        del_list: list[dict[str, Any]] = [{"request_id": request_id}]
+        try:
+            del_list.append({"_id": ObjectId(request_id)})
+        except Exception:
+            pass
+        query = {"$or": del_list}
+        doc = await mongodb.db.emergencies.find_one(query) or await mongodb.db.emergency_requests.find_one(query)
+        if not doc:
+            return False
+        now = datetime.now(timezone.utc)
+        patch = {
+            "status": "REJECTED",
+            "rejection_reason": reason,
+            "updated_at": now,
+        }
+        await mongodb.db.emergencies.update_many(query, {"$set": patch})
+        await mongodb.db.emergency_requests.update_many(query, {"$set": patch})
+        await log_audit("Emergency", request_id, f"Rejected by Admin: {reason}", "admin", doc.get("status"), "REJECTED")
+        target_uid = str(doc.get("ngo_id") or doc.get("requester_id") or doc.get("receiver_id") or "").strip()
+        if target_uid:
+            try:
+                await create_notification(NotificationCreate(
+                    user_id=target_uid,
+                    title=f"Emergency Request Rejected ({doc.get('request_id') or request_id})",
+                    message=f"Your SOS request was rejected by administration: {reason}",
+                    type="EMERGENCY_REJECTED",
+                    related_entity_id=str(doc.get("request_id") or request_id),
+                ))
+            except Exception:
+                pass
+        return True
+
+    @staticmethod
     async def delete_emergency(request_id: str) -> bool:
         del_list: list[dict[str, Any]] = [{"request_id": request_id}]
         try:

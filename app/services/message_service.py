@@ -20,14 +20,28 @@ class MessageService:
         
         recipient_id = payload.recipient_id.strip()
         recipient_name = payload.recipient_name or recipient_id
+        resolved_notif_uid = recipient_id
         
-        # If recipient name not provided, attempt to look up from users collection
-        if recipient_name == recipient_id and recipient_id not in ["admin", "broadcast"]:
-            user_doc = await db.users.find_one({
-                "$or": [{"firebase_uid": recipient_id}, {"id": recipient_id}, {"email": recipient_id}]
-            })
-            if user_doc and user_doc.get("name"):
-                recipient_name = user_doc["name"]
+        # If recipient name or canonical UID not provided, look up by UID, ID, Email, or Phone
+        if recipient_id not in ["admin", "broadcast"]:
+            clean_digits = "".join(ch for ch in recipient_id if ch.isdigit())
+            user_or = [
+                {"firebase_uid": recipient_id},
+                {"id": recipient_id},
+                {"email": recipient_id.lower()},
+                {"phone": recipient_id},
+            ]
+            if len(clean_digits) >= 10:
+                last10 = clean_digits[-10:]
+                user_or.extend([{"phone": last10}, {"phone": {"$regex": f"{last10}$"}}])
+            user_doc = await db.users.find_one({"$or": user_or})
+            if user_doc:
+                if user_doc.get("name") and recipient_name == recipient_id:
+                    recipient_name = user_doc["name"]
+                if user_doc.get("firebase_uid"):
+                    resolved_notif_uid = str(user_doc["firebase_uid"])
+                elif user_doc.get("id"):
+                    resolved_notif_uid = str(user_doc["id"])
                 
         conversation_id = payload.conversation_id
         if not conversation_id:
@@ -83,7 +97,7 @@ class MessageService:
         # Generate Real-Time Notification for Recipient
         try:
             is_to_admin = "admin" in recipient_id.lower()
-            notif_target = "admin_broadcast" if is_to_admin else recipient_id
+            notif_target = "admin_broadcast" if is_to_admin else resolved_notif_uid
             notif_id = f"notif_msg_{msg_id}"
             notif_doc = {
                 "notification_id": notif_id,

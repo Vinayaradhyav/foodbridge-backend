@@ -214,11 +214,34 @@ async def get_analytics_dashboard(
     # 5. Environmental Impact Computation
     env_metrics = heatmap_aggregator.compute_environmental_impact(total_food_kg, total_meals)
 
-    # 6. Diurnal Temporal Patterns (real donation hour distribution + aggregator structure)
-    diurnal_profiles = heatmap_aggregator.compute_temporal_diurnal_patterns() if len(donations) > 0 else []
+    # 6. Real Diurnal Temporal Patterns computed from actual donation & emergency timestamps (IST 2-hour buckets)
+    ist_tz = timezone(timedelta(hours=5, minutes=30))
+    hour_buckets = [f"{h:02d}:00" for h in range(0, 24, 2)]
+    supply_counts = [0] * 12
+    demand_counts = [0] * 12
+    for d in donations:
+        dt = _parse_utc_dt(d.get("created_at"))
+        if dt:
+            idx = min(11, max(0, dt.astimezone(ist_tz).hour // 2))
+            supply_counts[idx] += 1
+    for e in emergencies:
+        dt = _parse_utc_dt(e.get("created_at"))
+        if dt:
+            idx = min(11, max(0, dt.astimezone(ist_tz).hour // 2))
+            demand_counts[idx] += 1
+
+    total_s = sum(supply_counts)
+    total_d = sum(demand_counts)
+    if total_s > 0 or total_d > 0:
+        diurnal_profiles = []
+        for idx, hr in enumerate(hour_buckets):
+            s_pct = round((supply_counts[idx] / total_s) * 100.0, 1) if total_s > 0 else 0.0
+            d_pct = round((demand_counts[idx] / total_d) * 100.0, 1) if total_d > 0 else 0.0
+            diurnal_profiles.append({"hour": hr, "supply_pct": s_pct, "demand_pct": d_pct})
+    else:
+        diurnal_profiles = []
 
     # 7. Real Date-Bucketed Trends across daily (Today 4h buckets), weekly (Last 7 Days), monthly (Last 6 Months) in IST
-    ist_tz = timezone(timedelta(hours=5, minutes=30))
     now_ist = now.astimezone(ist_tz)
     trends = []
     bucket_keys = []
@@ -455,16 +478,16 @@ async def get_environmental_impact():
     UN SDG 12.3 Impact: Measures cumulative landfill diversion, avoided CO2e,
     avoided methane emissions, and conserved water footprint.
     """
-    total_food_kg = 2450.0
-    total_meals = 6125
+    total_food_kg = 0.0
+    total_meals = 0
 
     try:
         if mongodb.db is not None:
-            donations = await mongodb.db.donations.find().to_list(length=5000)
+            donations = await mongodb.db.donations.find({"status": {"$nin": ["AUTO_REJECTED", "DELETED"]}}).to_list(length=5000)
             if donations:
-                total_food_kg = sum(float(d.get("quantity", 0)) for d in donations)
-                total_meals = sum(int(d.get("number_of_meals", 0)) for d in donations)
-                if total_food_kg == 0:
+                total_food_kg = sum(float(d.get("quantity", 0) or 0) for d in donations if "kg" in str(d.get("unit", "")).lower() or not d.get("unit"))
+                total_meals = sum(int(d.get("number_of_meals", 0) or 0) for d in donations)
+                if total_food_kg == 0 and total_meals > 0:
                     total_food_kg = total_meals * 0.4
     except Exception:
         pass

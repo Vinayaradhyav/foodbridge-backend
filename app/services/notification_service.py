@@ -122,7 +122,13 @@ async def get_user_notifications(user_id: str, limit: int = 50, role: str = "") 
 
     or_terms = [{"user_id": user_id}]
     if is_adm:
-        or_terms.extend([{"user_id": "admin_broadcast"}, {"user_id": "admin"}, {"user_id": "all"}])
+        or_terms.extend([
+            {"user_id": "admin_broadcast"},
+            {"user_id": "admin"},
+            {"user_id": "ADMIN"},
+            {"user_id": "admin_master_001"},
+            {"user_id": "all"},
+        ])
     else:
         or_terms.extend([{"user_id": "broadcast"}, {"user_id": "all"}])
         if role_lower in {"ngo", "food_receiver", "receiver", "relief_hub"}:
@@ -167,8 +173,12 @@ async def mark_as_read(notification_id: str, user_id: str):
 
 async def mark_all_as_read(user_id: str):
     collection = await get_notification_collection()
+    if user_id == "admin_broadcast" or "admin" in user_id.lower():
+        filt = {"user_id": {"$in": ["admin_broadcast", "admin", "ADMIN", "admin_master_001"]}, "read": False}
+    else:
+        filt = {"user_id": user_id, "read": False}
     await collection.update_many(
-        {"user_id": user_id, "read": False},
+        filt,
         {"$set": {"read": True}}
     )
 

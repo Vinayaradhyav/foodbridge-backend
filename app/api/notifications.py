@@ -90,23 +90,51 @@ async def fetch_admin_notifications(current_user: dict = Depends(get_current_use
                 "created_at": an.get("timestamp", now)
             })
             
-    # Sync New NGOs (Receiver Verification)
-    user_cursor = mongodb.db.users.find({"role": "NGO", "created_at": {"$gte": recent_threshold}})
+    # Sync New Pending Registrations (Donors, Receivers, NGOs, Volunteers)
+    user_cursor = mongodb.db.users.find({
+        "role": {"$not": {"$regex": "^admin$", "$options": "i"}},
+        "status": {"$nin": ["deleted", "suspended", "rejected"]},
+        "verification_status": {"$nin": ["VERIFIED", "APPROVED", "REJECTED", "SUSPENDED"]},
+        "created_at": {"$gte": recent_threshold},
+    })
     async for u in user_cursor:
-        notif_id = f"admin_ngo_{u['_id']}"
+        notif_id = f"admin_reg_{u['_id']}"
         if notif_id in dismissed_admin_ids:
             continue
         exists = await mongodb.db.notifications.find_one({"notification_id": notif_id})
         if not exists:
+            role_lbl = str(u.get("role") or "User").replace("_", " ").title()
             await mongodb.db.notifications.insert_one({
                 "notification_id": notif_id,
                 "user_id": "admin_broadcast",
-                "title": "Receiver Verification Required",
-                "message": f"New Food Receiver '{u.get('name', 'Unknown')}' is pending verification.",
-                "type": "RECEIVER_VERIFICATION",
-                "related_entity_id": str(u['_id']),
+                "title": f"Registration Approval Needed ({role_lbl})",
+                "message": f"New {role_lbl} '{u.get('name', 'Unknown')}' ({u.get('phone', u.get('email', ''))}) is awaiting Admin verification.",
+                "type": "REGISTRATION_REQUEST",
+                "related_entity_id": str(u.get("firebase_uid") or u["_id"]),
                 "read": False,
                 "created_at": u.get("created_at", now)
+            })
+
+    # Sync Recent User Complaints / Reports
+    cmp_cursor = mongodb.db.complaints.find({"created_at": {"$gte": recent_threshold}})
+    async for cm in cmp_cursor:
+        cid_val = str(cm.get("complaint_id") or cm.get("_id"))
+        notif_id = f"admin_cmp_{cid_val}"
+        if notif_id in dismissed_admin_ids:
+            continue
+        exists = await mongodb.db.notifications.find_one({"notification_id": notif_id})
+        if not exists:
+            rep_name = cm.get("reporter_name") or cm.get("reported_by") or "FoodBridge User"
+            cat = cm.get("category") or "Issue Report"
+            await mongodb.db.notifications.insert_one({
+                "notification_id": notif_id,
+                "user_id": "admin_broadcast",
+                "title": f"User Report: {cat}",
+                "message": f"{rep_name}: {str(cm.get('description') or '')[:140]}",
+                "type": "USER_COMPLAINT",
+                "related_entity_id": cid_val,
+                "read": False,
+                "created_at": cm.get("created_at", now)
             })
 
     # Sync Donations (New & Expired)
