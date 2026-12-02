@@ -655,7 +655,7 @@ async def update_ngo_profile_endpoint(
     current_user: dict = Depends(get_current_user)
 ):
     """Update NGO profile fields."""
-    if current_user.get("role") not in ["FOOD_RECEIVER", "admin"]:
+    if str(current_user.get("role", "")).strip().lower() not in {"food_receiver", "ngo", "receiver", "relief_hub", "admin"}:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Only Food Receivers can update NGO profile fields"
@@ -670,7 +670,7 @@ async def update_volunteer_profile_endpoint(
     current_user: dict = Depends(get_current_user)
 ):
     """Update Volunteer profile fields."""
-    if current_user.get("role") not in ["volunteer", "admin"]:
+    if str(current_user.get("role", "")).strip().lower() not in {"volunteer", "courier", "admin"}:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Only volunteers can update volunteer profile fields"
@@ -684,14 +684,23 @@ async def update_volunteer_availability_endpoint(
     availability_update: VolunteerAvailabilityUpdate,
     current_user: dict = Depends(get_current_user)
 ):
-    """Update Volunteer availability status."""
-    if current_user.get("role") not in ["volunteer", "admin"]:
+    """Update Volunteer availability status (Available, Busy, Unavailable)."""
+    if str(current_user.get("role", "")).strip().lower() not in {"volunteer", "courier", "admin"}:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Only volunteers can update availability"
         )
-        
-    updated_user = await update_user_profile(current_user["firebase_uid"], availability_update.model_dump())
+
+    raw_status = availability_update.availability_status.strip().lower()
+    norm_status = (
+        "Unavailable"
+        if raw_status in {"unavailable", "offline"}
+        else ("Busy" if raw_status in {"busy", "on delivery"} else "Available")
+    )
+    updated_user = await update_user_profile(
+        current_user["firebase_uid"],
+        {"availability_status": norm_status, "vehicle_available": norm_status == "Available"},
+    )
     return UserModel.format_for_response(updated_user)
 
 @router.put("/fcm-token", response_model=UserResponse)
