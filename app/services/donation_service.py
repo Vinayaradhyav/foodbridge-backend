@@ -1322,7 +1322,7 @@ async def cancel_volunteer_assignment(
         volunteer_uid,
         old_status=cur_status,
         new_status="VOLUNTEER_REQUESTED",
-        notes=reason or "Volunteer released assignment to pool",
+        reason=reason or "Volunteer released assignment to pool",
     )
 
     note_reason = f" ({reason.strip()})" if reason and reason.strip() else ""
