@@ -512,33 +512,40 @@ class FoodValidationEngine:
         hair_top = (r[:56, :] < 0.25) & (g[:56, :] < 0.25) & (b[:56, :] < 0.25)
         h_top = float(np.mean(hair_top))
 
-        # Edge gradient check: Screens and keyboards have high grid line gradients (mean_grad > 0.08), while faces/skin are smooth
+        # Edge gradient check: Food platters (grains, biryani, rice, spices, screens) have rich local edges
+        # whereas close-up human portraits / selfies have smooth skin patches with lower high-frequency gradient.
         gray = 0.299 * r + 0.587 * g + 0.114 * b
         grad_x = np.abs(gray[:, 1:] - gray[:, :-1])
         grad_y = np.abs(gray[1:, :] - gray[:-1, :])
         mean_grad = float(np.mean(grad_x) + np.mean(grad_y))
         chroma_var = float(np.mean(np.abs(r - g) + np.abs(g - b) + np.abs(r - b)))
-        if mean_grad > 0.08 and skin_ratio < 0.25:
+        if (mean_grad > 0.08 and skin_ratio < 0.25) or (mean_grad > 0.105 and skin_ratio < 0.55):
             return {"is_portrait": False, "skin_ratio": round(skin_ratio, 4), "confidence": 0.0}
 
-        # Check for genuine food (Fresh produce, greens, curry on plate)
+        # Check for genuine food (Fresh produce, greens, baked items, biryani/curry on plate)
         green_mask = (g > 0.28) & (g > r * 1.15) & (g > b * 1.20)
         p_green = float(np.mean(green_mask))
 
         plate_rim = float(np.mean((r > 0.30) & (r < 0.75) & (np.abs(r - g) < 0.04) & (np.abs(r - b) < 0.04))) > 0.02
         curry_mask = (r > 0.42) & (g > 0.20) & (g < r * 0.90) & (b < 0.26) & ((r - b) > 0.16)
         p_curry = float(np.mean(curry_mask))
-        has_real_curry = (p_curry > 0.05 and plate_rim) or (p_curry > 0.15)
+        has_real_curry = (p_curry > 0.05 and plate_rim) or (p_curry > 0.14)
 
-        has_food = (p_tomato >= 0.02) or (p_green >= 0.03) or (p_citrus >= 0.02) or (p_baked_dough >= 0.15) or has_real_curry
+        has_food = (
+            (p_tomato >= 0.02)
+            or (p_green >= 0.03)
+            or (p_citrus >= 0.02)
+            or (p_baked_dough >= 0.15)
+            or has_real_curry
+        )
         has_person = (h_top > 0.06 and skin_ratio > 0.035) or (skin_ratio >= 0.12 and h_top > 0.02)
 
-        # Pure face/portrait/selfie: dominates frame with skin + hair, or skin >= 15% with NO authentic food dish
+        # Pure face/portrait/selfie: dominates frame with smooth skin + hair when NO authentic food dish is present
         is_portrait = False
         if not has_food:
             if (h_top > 0.06 and skin_ratio > 0.035) or (skin_ratio >= 0.10) or (h_top > 0.15 and skin_ratio > 0.02):
                 is_portrait = True
-        elif has_person and not (p_tomato >= 0.02 or p_citrus >= 0.02 or p_green >= 0.03):
+        elif has_person and mean_grad < 0.095 and not has_real_curry and p_baked_dough < 0.15 and not (p_tomato >= 0.02 or p_citrus >= 0.02 or p_green >= 0.03):
             is_portrait = True
 
         return {
