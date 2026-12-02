@@ -1,6 +1,6 @@
 import logging
 from typing import Any, Dict, List, Optional
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from app.database.mongodb import get_database
 from app.models.notification import NotificationModel
 from app.schemas.notification import NotificationCreate
@@ -15,18 +15,36 @@ async def get_notification_collection():
     return db["notifications"]
 
 async def create_notification(notification_data: NotificationCreate) -> NotificationModel:
-    """Creates a notification in DB and attempts to push to FCM."""
+    """Creates a notification in DB with deduplication protection and attempts to push to FCM."""
     collection = await get_notification_collection()
+    now = datetime.now(timezone.utc)
+    recent_cutoff = now - timedelta(minutes=10)
+
+    dedup_filter: Dict[str, Any] = {
+        "user_id": notification_data.user_id,
+        "type": notification_data.type,
+        "created_at": {"$gte": recent_cutoff},
+    }
+    if notification_data.related_entity_id:
+        dedup_filter["related_entity_id"] = notification_data.related_entity_id
+    else:
+        dedup_filter["title"] = notification_data.title
+        dedup_filter["message"] = notification_data.message
+
+    existing = await collection.find_one(dedup_filter)
+    if existing:
+        return NotificationModel(**existing)
+
     db_notif = NotificationModel(**notification_data.model_dump())
-    
+
     await collection.insert_one(db_notif.model_dump(by_alias=True))
-    
+
     # Try sending push notification
     try:
         await send_push_notification(db_notif)
     except Exception as e:
         logger.error(f"Failed to send push notification: {e}")
-        
+
     return db_notif
 
 async def send_push_notification(notification: NotificationModel):

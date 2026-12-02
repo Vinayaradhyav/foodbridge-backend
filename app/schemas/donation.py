@@ -120,5 +120,6 @@ class DonationResponse(DonationBase):
     donor_has_transport: Optional[bool] = None
     is_own_vehicle: Optional[bool] = None
     rejected_by: Optional[list[str]] = []
+    cancelled_volunteers: Optional[list[str]] = []
 
     model_config = ConfigDict(from_attributes=True)

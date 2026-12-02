@@ -645,41 +645,19 @@ async def create_donation(donor_id: str, donation) -> dict:
     order_tag = doc.get("food_order_id") or doc.get("donation_id") or doc["id"]
 
     try:
-        await mongodb.db.notifications.insert_many([
-            {
-                "notification_id": f"notif_rcv_{doc['id']}",
-                "user_id": "receiver",
-                "target_role": "receiver",
-                "title": "🍲 Fresh Surplus Food Available!",
-                "message": f"Fresh surplus {food_title} ({meals_num} meals) is available at {loc_str}. Tap to claim now!",
-                "type": "NEW_DONATION",
-                "related_entity_id": order_tag,
-                "read": False,
-                "created_at": now
-            },
-            {
-                "notification_id": f"notif_vol_{doc['id']}",
-                "user_id": "volunteer",
-                "target_role": "volunteer",
-                "title": "🚴 New Food Delivery Mission Available",
-                "message": f"New food donation {food_title} ({meals_num} meals) ready for pickup at {loc_str}.",
-                "type": "MISSION_ASSIGNED",
-                "related_entity_id": order_tag,
-                "read": False,
-                "created_at": now
-            },
-            {
-                "notification_id": f"notif_dnr_{doc['id']}",
-                "user_id": donor_id,
-                "target_role": "donor",
-                "title": "Donation Live! 🎉",
-                "message": f"Your donation of {food_title} ({meals_num} meals) is now live and broadcasted to nearby verified NGOs.",
-                "type": "DONATION_CREATED",
-                "related_entity_id": order_tag,
-                "read": False,
-                "created_at": now
-            }
-        ])
+        for n_target, n_role, n_title, n_msg, n_type in [
+            ("receiver", "receiver", "🍲 Fresh Surplus Food Available!", f"Fresh surplus {food_title} ({meals_num} meals) is available at {loc_str}. Tap to claim now!", "NEW_DONATION"),
+            ("volunteer", "volunteer", "🚴 New Food Delivery Mission Available", f"New food donation {food_title} ({meals_num} meals) ready for pickup at {loc_str}.", "MISSION_ASSIGNED"),
+            (donor_id, "donor", "Donation Live! 🎉", f"Your donation of {food_title} ({meals_num} meals) is now live and broadcasted to nearby verified NGOs.", "DONATION_CREATED"),
+        ]:
+            await create_notification(NotificationCreate(
+                user_id=str(n_target),
+                target_role=n_role,
+                title=n_title,
+                message=n_msg,
+                type=n_type,
+                related_entity_id=str(order_tag),
+            ))
     except Exception as notif_err:
         logger.warning(f"Failed to insert broadcast notifications: {notif_err}")
 
@@ -822,7 +800,16 @@ async def get_available_for_ngo(ngo_id: str, skip: int = 0, limit: int = 100) ->
         except Exception:
             pass
     
-    query = {"status": {"$in": ["AVAILABLE", "PENDING", "MATCHING"]}, "_id": {"$nin": rejected_ids}}
+    query = {
+        "status": {"$in": ["AVAILABLE", "PENDING", "MATCHING"]},
+        "_id": {"$nin": rejected_ids},
+        "$or": [
+            {"target_receiver_id": None},
+            {"target_receiver_id": ""},
+            {"target_receiver_id": {"$exists": False}},
+            {"target_receiver_id": ngo_id},
+        ],
+    }
     cursor = mongodb.db.donations.find(query).sort("created_at", -1).skip(skip).limit(limit)
     docs = await cursor.to_list(length=limit)
     formatted = await _enrich_donation_names(_dedupe_donation_docs(docs))
@@ -929,23 +916,6 @@ async def accept_donation(
             res = await _enrich_donation_names([updated or doc])
             return res[0]
         raise HTTPException(status_code=409, detail="Donation already accepted by another receiver")
-
-    # Enforce ONE active donation per receiver rule atomically before claiming another donation
-    active_blocking = await mongodb.db.donations.find_one({
-        "_id": {"$ne": doc_id},
-        "$or": [
-            {"accepted_by": ngo_id},
-            {"accepted_by_ngo_id": ngo_id},
-            {"matched_receiver": ngo_id},
-        ],
-        "status": {"$in": list(_ACTIVE_ACCEPTED_STATUSES)},
-    })
-    if active_blocking:
-        active_order = active_blocking.get("food_order_id") or active_blocking.get("donation_id") or str(active_blocking["_id"])
-        raise HTTPException(
-            status_code=409,
-            detail=f"You already have an active donation in progress ({active_order}). Complete or cancel it before accepting another donation.",
-        )
 
     if current_status not in _CLAIMABLE_STATUSES:
         raise HTTPException(status_code=409, detail="Donation no longer available or already accepted")
@@ -1282,6 +1252,118 @@ async def assign_volunteer_to_donation(
     return redact_donation_otp(res[0], current_user=current_user)
 
 
+async def cancel_volunteer_assignment(
+    donation_id: str,
+    volunteer_uid: str,
+    reason: Optional[str] = None,
+    current_user: dict | None = None,
+) -> dict:
+    """
+    Releases an active volunteer assignment cleanly before delivery handoff,
+    making the mission available again to all other eligible volunteers.
+    """
+    doc = await _find_donation_doc(donation_id)
+    if not doc:
+        raise HTTPException(status_code=404, detail="Donation not found")
+
+    doc_id = doc["_id"]
+    cur_status = str(doc.get("status") or "").upper()
+    if cur_status in {"DELIVERED", "COMPLETED", "CANCELLED", "EXPIRED", "REJECTED"}:
+        raise HTTPException(status_code=400, detail=f"Cannot release volunteer assignment when donation is {cur_status}.")
+
+    caller_role = str((current_user or {}).get("role") or "").lower()
+    assigned_uid = str(doc.get("assigned_volunteer_uid") or "").strip()
+    if caller_role != "admin" and assigned_uid != volunteer_uid:
+        raise HTTPException(status_code=403, detail="Only the currently assigned volunteer or admin can cancel this assignment.")
+
+    now_utc = datetime.now(timezone.utc)
+    result = await mongodb.db.donations.find_one_and_update(
+        {
+            "_id": doc_id,
+            "status": {"$nin": ["DELIVERED", "COMPLETED", "CANCELLED", "EXPIRED"]},
+            **({} if caller_role == "admin" else {"assigned_volunteer_uid": volunteer_uid}),
+        },
+        {
+            "$set": {
+                "status": "VOLUNTEER_REQUESTED",
+                "delivery_mode": "VOLUNTEER_REQUESTED",
+                "assigned_volunteer_uid": "",
+                "assigned_volunteer_id": None,
+                "volunteer_name": None,
+                "volunteer_phone": None,
+                "volunteer_cancelled_at": now_utc,
+                "volunteer_cancel_reason": (reason or "Volunteer cancelled assignment").strip(),
+                "updated_at": now_utc,
+            },
+            "$addToSet": {"cancelled_volunteers": volunteer_uid},
+        },
+        return_document=True,
+    )
+    if not result:
+        raise HTTPException(status_code=409, detail="Assignment could not be released or was already changed.")
+
+    don_id_str = str(doc_id)
+    canonical_order, _ = _derive_canonical_order_and_otp(result)
+    ass_or = [{"donation_id": don_id_str}]
+    if canonical_order:
+        ass_or.append({"donation_id": canonical_order})
+    await mongodb.db.assignments.update_many(
+        {"$or": ass_or, "volunteer_id": assigned_uid or volunteer_uid, "status": {"$nin": ["DELIVERED", "COMPLETED", "CANCELLED"]}},
+        {"$set": {"status": "CANCELLED", "cancelled_by": volunteer_uid, "updated_at": now_utc}},
+    )
+
+    if assigned_uid:
+        await _sync_volunteer_availability_on_finish(assigned_uid, now_utc)
+
+    await log_audit(
+        "Donation",
+        don_id_str,
+        "VOLUNTEER_ASSIGNMENT_CANCELLED",
+        volunteer_uid,
+        old_status=cur_status,
+        new_status="VOLUNTEER_REQUESTED",
+        notes=reason or "Volunteer released assignment to pool",
+    )
+
+    note_reason = f" ({reason.strip()})" if reason and reason.strip() else ""
+    if result.get("donor_id"):
+        try:
+            await create_notification(NotificationCreate(
+                user_id=str(result["donor_id"]),
+                title=f"Volunteer Reassignment ({canonical_order})",
+                message=f"Previous volunteer cancelled pickup{note_reason}. Request is open again for other nearby volunteers.",
+                type="VOLUNTEER_REASSIGNING",
+                related_entity_id=don_id_str,
+            ))
+        except Exception:
+            pass
+    receiver_uid = result.get("accepted_by") or result.get("accepted_by_ngo_id") or result.get("matched_receiver")
+    if receiver_uid:
+        try:
+            await create_notification(NotificationCreate(
+                user_id=str(receiver_uid),
+                title=f"Volunteer Cancelled Pickup ({canonical_order})",
+                message=f"Assigned volunteer released the mission{note_reason}. Re-broadcasted to other eligible volunteers.",
+                type="VOLUNTEER_REASSIGNING",
+                related_entity_id=don_id_str,
+            ))
+        except Exception:
+            pass
+    try:
+        await create_notification(NotificationCreate(
+            user_id="volunteer",
+            title=f"Open Delivery Request ({canonical_order})",
+            message=f"{result.get('food_name', 'Food')} pickup at {result.get('pickup_location', 'Donor')} is available again.",
+            type="MISSION_ASSIGNED",
+            related_entity_id=don_id_str,
+        ))
+    except Exception:
+        pass
+
+    res = await _enrich_donation_names([result])
+    return redact_donation_otp(res[0], current_user=current_user)
+
+
 _ALLOWED_TRACKING_TRANSITIONS = {
     "AVAILABLE": {"MATCHED", "ACCEPTED", "VOLUNTEER_REQUESTED", "CANCELLED"},
     "PENDING": {"MATCHED", "ACCEPTED", "VOLUNTEER_REQUESTED", "CANCELLED"},
@@ -1399,6 +1481,34 @@ async def update_tracking_status(
 
     if target_status in {"DELIVERED", "COMPLETED", "CANCELLED"} and doc.get("assigned_volunteer_uid"):
         await _sync_volunteer_availability_on_finish(str(doc["assigned_volunteer_uid"]), now_utc)
+
+    if target_status in {"VOLUNTEER_ON_THE_WAY", "ARRIVED", "PICKED_UP", "IN_TRANSIT", "DELIVERED", "COMPLETED"}:
+        status_labels = {
+            "VOLUNTEER_ON_THE_WAY": "Volunteer started route to pickup location",
+            "ARRIVED": "Volunteer arrived at pickup point",
+            "PICKED_UP": "Food picked up from Donor",
+            "IN_TRANSIT": "Delivery is in transit to Receiver",
+            "DELIVERED": "Donation delivered successfully",
+            "COMPLETED": "Donation handover completed & verified",
+        }
+        status_note = status_labels.get(target_status, f"Status updated to {target_status}")
+        order_label = canonical_order or don_id_str
+        notif_targets = set()
+        for uid_field in ("donor_id", "donor_uid", "accepted_by", "accepted_by_ngo_id", "matched_receiver"):
+            v = str(doc.get(uid_field) or "").strip()
+            if v and v not in notif_targets:
+                notif_targets.add(v)
+        for uid_val in notif_targets:
+            try:
+                await create_notification(NotificationCreate(
+                    user_id=uid_val,
+                    title=f"Order Update ({order_label})",
+                    message=f"{doc.get('food_name', 'Food')}: {status_note}.",
+                    type=f"ORDER_{target_status}",
+                    related_entity_id=don_id_str,
+                ))
+            except Exception:
+                pass
 
     res = await _enrich_donation_names([result or doc])
     return redact_donation_otp(res[0], current_user=current_user)

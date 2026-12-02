@@ -421,6 +421,24 @@ async def assign_volunteer(
         current_user=current_user,
     )
 
+class CancelVolunteerPayload(BaseModel):
+    reason: Optional[str] = None
+
+@router.post("/{donation_id}/cancel-volunteer", response_model=DonationResponse)
+@router.put("/{donation_id}/cancel-volunteer", response_model=DonationResponse)
+async def cancel_volunteer_assignment_endpoint(
+    donation_id: str,
+    payload: Optional[CancelVolunteerPayload] = Body(default=None),
+    current_user: dict = Depends(require_role(["volunteer", "admin"]))
+):
+    """Release an active volunteer assignment back to all eligible volunteers."""
+    return await donation_service.cancel_volunteer_assignment(
+        donation_id=donation_id,
+        volunteer_uid=current_user["firebase_uid"],
+        reason=payload.reason if payload else None,
+        current_user=current_user,
+    )
+
 class TrackingStatusPayload(BaseModel):
     status: str
     latitude: Optional[float] = None
