@@ -126,7 +126,10 @@ def _dedupe_donation_docs(docs: list[dict]) -> list[dict]:
         elif donor and food and loc and bucket is not None:
             fp = (donor, food, loc, qty, bucket)
             if fp in fp_index:
-                match_idx = fp_index[fp]
+                existing_order = str(kept[fp_index[fp]].get("food_order_id") or "").strip().upper()
+                # Never collapse two distinct real orders that carry different FB- order IDs
+                if not (raw_order.startswith("FB-") and existing_order.startswith("FB-") and raw_order != existing_order):
+                    match_idx = fp_index[fp]
 
         if match_idx is not None:
             if _score(d) > _score(kept[match_idx]):
@@ -755,12 +758,31 @@ async def get_donations(status: str | None = None, donor_id: str | None = None, 
     formatted = await _enrich_donation_names(_dedupe_donation_docs(docs))
     return [redact_donation_otp(d, current_user=current_user) for d in formatted]
 
+async def _resolve_user_aliases(identifier: str) -> list[str]:
+    clean = str(identifier or "").strip()
+    if not clean:
+        return []
+    aliases = {clean}
+    user_doc = await mongodb.db.users.find_one(
+        {"$or": [{"firebase_uid": clean}, {"id": clean}]},
+        {"firebase_uid": 1, "id": 1},
+    )
+    if user_doc:
+        for k in ("firebase_uid", "id"):
+            val = str(user_doc.get(k) or "").strip()
+            if val:
+                aliases.add(val)
+    return list(aliases)
+
+
 async def get_donations_by_donor(donor_id: str, current_user: dict | None = None) -> list:
-    query = {"$or": [{"donor_id": donor_id}, {"donor_uid": donor_id}]}
+    aliases = await _resolve_user_aliases(donor_id)
+    query = {"$or": [{"donor_id": {"$in": aliases}}, {"donor_uid": {"$in": aliases}}]}
     cursor = mongodb.db.donations.find(query).sort("created_at", -1)
     docs = await cursor.to_list(length=1000)
     formatted = await _enrich_donation_names(_dedupe_donation_docs(docs))
     return [redact_donation_otp(d, current_user=current_user or {"firebase_uid": donor_id, "role": "DONOR"}) for d in formatted]
+
 
 async def get_available_for_ngo(ngo_id: str, skip: int = 0, limit: int = 100) -> list:
     # Filter out donations that this NGO has rejected
@@ -780,7 +802,13 @@ async def get_available_for_ngo(ngo_id: str, skip: int = 0, limit: int = 100) ->
     return [redact_donation_otp(d, force_strip=True) for d in formatted]
 
 async def get_ngo_history(ngo_id: str, skip: int = 0, limit: int = 100, current_user: dict | None = None) -> list:
-    query = {"$or": [{"matched_receiver": ngo_id}, {"accepted_by": ngo_id}, {"accepted_by_ngo_id": ngo_id}]}
+    aliases = await _resolve_user_aliases(ngo_id)
+    query = {"$or": [
+        {"matched_receiver": {"$in": aliases}},
+        {"accepted_by": {"$in": aliases}},
+        {"accepted_by_ngo_id": {"$in": aliases}},
+        {"ngo_id": {"$in": aliases}},
+    ]}
     cursor = mongodb.db.donations.find(query).sort("created_at", -1).skip(skip).limit(limit)
     docs = await cursor.to_list(length=limit)
     formatted = await _enrich_donation_names(_dedupe_donation_docs(docs))
@@ -998,9 +1026,15 @@ async def delete_donation(donation_id: str, donor_id: str):
     doc = await _find_donation_doc(donation_id)
     if not doc:
         return {"status": "success", "message": "Donation already deleted or not found"}
-    # Physically delete the document so it is removed from all activity views, databases, and users
+    don_id_str = str(doc["_id"])
+    order_id_str = doc.get("food_order_id") or doc.get("donation_id")
+    # Physically delete the document and any linked assignments so no orphaned missions remain
     await mongodb.db.donations.delete_one({"_id": doc["_id"]})
-    await log_audit("Donation", str(doc["_id"]), "DONATION_DELETED", donor_id, old_status=doc.get("status"), new_status="DELETED")
+    ass_or = [{"donation_id": don_id_str}]
+    if order_id_str:
+        ass_or.append({"donation_id": order_id_str})
+    await mongodb.db.assignments.delete_many({"$or": ass_or})
+    await log_audit("Donation", don_id_str, "DONATION_DELETED", donor_id, old_status=doc.get("status"), new_status="DELETED")
     return {"status": "success", "message": "Donation record deleted"}
 
 async def cancel_donation(donation_id: str, donor_id: str) -> dict:
@@ -1087,7 +1121,26 @@ async def assign_volunteer_to_donation(
         raise HTTPException(status_code=409, detail="This delivery mission was just claimed by another volunteer or is no longer open.")
     don_id_str = str(doc_id)
     canonical_order, canonical_otp = _derive_canonical_order_and_otp(result or doc)
-    dropoff_addr = (doc.get("accepted_by_name") or doc.get("matched_receiver") or "Assigned Receiver Hub")
+    receiver_uid = str(doc.get("accepted_by") or doc.get("accepted_by_ngo_id") or doc.get("matched_receiver") or doc.get("ngo_id") or "").strip()
+    receiver_name = str(doc.get("accepted_by_name") or "").strip()
+    dropoff_addr = str(doc.get("delivery_location") or "").strip()
+    if receiver_uid and (not receiver_name or not dropoff_addr):
+        rec_user = await mongodb.db.users.find_one(
+            {"$or": [{"firebase_uid": receiver_uid}, {"id": receiver_uid}]},
+            {"name": 1, "location": 1},
+        )
+        if rec_user:
+            if not receiver_name and rec_user.get("name"):
+                receiver_name = str(rec_user["name"]).strip()
+            if not dropoff_addr and rec_user.get("location"):
+                dropoff_addr = str(rec_user["location"]).strip()
+    if not dropoff_addr:
+        dropoff_addr = receiver_name or receiver_uid or "Assigned Receiver Hub"
+    if dropoff_addr and not doc.get("delivery_location"):
+        await mongodb.db.donations.update_one(
+            {"_id": doc_id},
+            {"$set": {k: v for k, v in {"delivery_location": dropoff_addr, "accepted_by_name": receiver_name or None}.items() if v}},
+        )
 
     await mongodb.db.assignments.update_one(
         {"$or": [{"donation_id": don_id_str}, {"donation_id": canonical_order}]},
@@ -1096,8 +1149,11 @@ async def assign_volunteer_to_donation(
             "food_order_id": canonical_order,
             "volunteer_id": volunteer_uid,
             "volunteer_name": resolved_vol_name,
+            "ngo_id": receiver_uid or None,
+            "receiver_id": receiver_uid or None,
+            "receiver_name": receiver_name or None,
             "pickup_location": doc.get("pickup_location") or "Pickup Location",
-            "delivery_location": str(dropoff_addr),
+            "delivery_location": dropoff_addr,
             "status": "ACCEPTED",
             "pickup_otp": canonical_otp,
             "delivery_otp": canonical_otp,
