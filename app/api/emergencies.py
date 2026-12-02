@@ -247,6 +247,7 @@ class EmergencyCompleteRequest(BaseModel):
     otp: Optional[str] = "7392"
     notes: Optional[str] = "Emergency delivery completed and verified by receiver."
 
+@router.post("", response_model=EmergencyRequestResponse, status_code=201)
 @router.post("/", response_model=EmergencyRequestResponse, status_code=201)
 async def create_emergency(request: EmergencyRequestCreate):
     """
@@ -254,9 +255,12 @@ async def create_emergency(request: EmergencyRequestCreate):
     """
     try:
         return await EmergencyService.create_emergency(request)
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
+@router.get("", response_model=List[EmergencyRequestResponse])
 @router.get("/", response_model=List[EmergencyRequestResponse])
 async def list_active_emergencies(
     include_closed: Optional[bool] = None,
