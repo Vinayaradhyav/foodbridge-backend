@@ -21,7 +21,7 @@ async def get_all_donations(
     status: Optional[str] = None,
     donor_id: Optional[str] = None,
     skip: int = 0,
-    limit: int = 100,
+    limit: int = 500,
     current_user: Optional[dict] = Depends(get_optional_current_user),
 ):
     """Get all public donations (OTPs redacted for unauthorized callers & volunteers)."""
@@ -407,6 +407,29 @@ async def assign_volunteer(
         volunteer_phone=(payload.volunteer_phone if payload and payload.volunteer_phone else current_user.get("phone")),
         target_status=(payload.status if payload and payload.status else "PICKUP_ASSIGNED"),
         current_user=current_user,
+    )
+
+class TrackingStatusPayload(BaseModel):
+    status: str
+    latitude: Optional[float] = None
+    longitude: Optional[float] = None
+    notes: Optional[str] = None
+
+@router.put("/{donation_id}/status", response_model=DonationResponse)
+@router.post("/{donation_id}/status", response_model=DonationResponse)
+async def update_donation_tracking_status(
+    donation_id: str,
+    payload: TrackingStatusPayload,
+    current_user: dict = Depends(require_role(["donor", "volunteer", "ngo", "food_receiver", "receiver", "relief_hub", "admin"]))
+):
+    """Authoritative status transition endpoint for Donor, Assigned Receiver, Assigned Volunteer, and Admin."""
+    return await donation_service.update_tracking_status(
+        donation_id=donation_id,
+        new_status=payload.status,
+        current_user=current_user,
+        latitude=payload.latitude,
+        longitude=payload.longitude,
+        notes=payload.notes,
     )
 
 @router.put("/{donation_id}", response_model=DonationResponse)

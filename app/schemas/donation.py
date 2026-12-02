@@ -10,7 +10,10 @@ class DonationStatus(str, Enum):
     MATCHING = "MATCHING"
     NGO_PENDING = "NGO_PENDING"
     ACCEPTED = "ACCEPTED"
+    VOLUNTEER_REQUESTED = "VOLUNTEER_REQUESTED"
+    AWAITING_VOLUNTEER = "AWAITING_VOLUNTEER"
     VOLUNTEER_ASSIGNMENT = "VOLUNTEER_ASSIGNMENT"
+    VOLUNTEER_ASSIGNED = "VOLUNTEER_ASSIGNED"
     PICKUP_ASSIGNED = "PICKUP_ASSIGNED"
     VOLUNTEER_ON_THE_WAY = "VOLUNTEER_ON_THE_WAY"
     ARRIVED = "ARRIVED"
@@ -97,9 +100,12 @@ class DonationResponse(DonationBase):
     donation_id: Optional[str] = None
     food_order_id: Optional[str] = None
     donor_name: Optional[str] = None
+    donor_phone: Optional[str] = None
     ngo_id: Optional[str] = None
     accepted_by: Optional[str] = None
     accepted_by_name: Optional[str] = None
+    receiver_phone: Optional[str] = None
+    delivery_location: Optional[str] = None
     assigned_volunteer_id: Optional[str] = None
     assigned_volunteer_uid: Optional[str] = None
     volunteer_name: Optional[str] = None

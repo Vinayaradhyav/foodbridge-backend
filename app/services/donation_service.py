@@ -19,12 +19,25 @@ from app.ai.food_image.food_validation_engine import food_validation_engine
 logger = logging.getLogger(__name__)
 
 _CLAIMABLE_STATUSES = {"AVAILABLE", "PENDING", "MATCHING", "CREATED", "NEW_DONATION", "UNDER_REVIEW"}
-_ACTIVE_ACCEPTED_STATUSES = {"MATCHED", "ACCEPTED", "IN_TRANSIT", "ASSIGNED", "PICKUP_ASSIGNED", "PICKED_UP", "VOLUNTEER_ASSIGNED"}
+_ACTIVE_ACCEPTED_STATUSES = {
+    "MATCHED",
+    "ACCEPTED",
+    "VOLUNTEER_REQUESTED",
+    "AWAITING_VOLUNTEER",
+    "VOLUNTEER_ON_THE_WAY",
+    "ARRIVED",
+    "IN_TRANSIT",
+    "ASSIGNED",
+    "PICKUP_ASSIGNED",
+    "PICKED_UP",
+    "VOLUNTEER_ASSIGNED",
+}
 _LIFECYCLE_RANK = {
     "CANCELLED": -1,
     "REJECTED": -1,
     "EXPIRED": -1,
     "FOOD_REJECTED": -1,
+    "AUTO_REJECTED": -2,
     "AVAILABLE": 1,
     "PENDING": 1,
     "CREATED": 1,
@@ -32,13 +45,17 @@ _LIFECYCLE_RANK = {
     "UNDER_REVIEW": 1,
     "MATCHED": 2,
     "ACCEPTED": 3,
+    "VOLUNTEER_REQUESTED": 3,
+    "AWAITING_VOLUNTEER": 3,
     "ASSIGNED": 4,
     "PICKUP_ASSIGNED": 4,
     "VOLUNTEER_ASSIGNED": 4,
+    "VOLUNTEER_ON_THE_WAY": 4,
+    "ARRIVED": 5,
     "PICKED_UP": 5,
     "IN_TRANSIT": 6,
-    "ARRIVED": 7,
     "DELIVERED": 8,
+    "RECEIVER_CONFIRMED": 8,
     "COMPLETED": 9,
 }
 
@@ -264,36 +281,67 @@ async def _enrich_donation_names(docs: list[dict]) -> list[dict]:
     for d in docs:
         if d.get("donor_id"):
             uids.add(str(d["donor_id"]))
+        if d.get("donor_uid"):
+            uids.add(str(d["donor_uid"]))
         acc = d.get("accepted_by") or d.get("accepted_by_ngo_id") or d.get("matched_receiver")
         if acc:
             uids.add(str(acc))
+        vol = d.get("assigned_volunteer_uid")
+        if vol:
+            uids.add(str(vol))
     if not uids:
         return [_format_donation_response(d) for d in docs]
 
     uid_list = list(uids)
     cursor = mongodb.db.users.find(
         {"$or": [{"firebase_uid": {"$in": uid_list}}, {"id": {"$in": uid_list}}]},
-        {"firebase_uid": 1, "id": 1, "name": 1},
+        {"firebase_uid": 1, "id": 1, "name": 1, "phone": 1, "location": 1},
     )
-    name_map: dict[str, str] = {}
+    user_map: dict[str, dict] = {}
     async for u in cursor:
-        uname = u.get("name")
-        if not uname:
-            continue
+        info = {
+            "name": str(u.get("name") or ""),
+            "phone": str(u.get("phone") or ""),
+            "location": str(u.get("location") or ""),
+        }
         if u.get("firebase_uid"):
-            name_map[str(u["firebase_uid"])] = str(uname)
+            user_map[str(u["firebase_uid"])] = info
         if u.get("id"):
-            name_map[str(u["id"])] = str(uname)
+            user_map[str(u["id"])] = info
 
     enriched = []
     for d in docs:
-        did = str(d.get("donor_id") or "")
-        if did in name_map and (not d.get("donor_name") or d.get("donor_name") == did):
-            d["donor_name"] = name_map[did]
+        did = str(d.get("donor_uid") or d.get("donor_id") or "")
+        if did in user_map:
+            if (not d.get("donor_name") or d.get("donor_name") == did) and user_map[did]["name"]:
+                d["donor_name"] = user_map[did]["name"]
+            if not d.get("donor_phone") and user_map[did]["phone"]:
+                d["donor_phone"] = user_map[did]["phone"]
         acc = d.get("accepted_by") or d.get("accepted_by_ngo_id") or d.get("matched_receiver")
-        if acc and not d.get("accepted_by_name"):
+        if acc:
             acc_str = str(acc)
-            d["accepted_by_name"] = name_map.get(acc_str, acc_str if not acc_str.startswith("user_") else "Relief Partner")
+            if not d.get("accepted_by"):
+                d["accepted_by"] = acc_str
+            if not d.get("ngo_id"):
+                d["ngo_id"] = acc_str
+            if acc_str in user_map:
+                if (not d.get("accepted_by_name") or d.get("accepted_by_name") == acc_str) and user_map[acc_str]["name"]:
+                    d["accepted_by_name"] = user_map[acc_str]["name"]
+                if not d.get("receiver_phone") and user_map[acc_str]["phone"]:
+                    d["receiver_phone"] = user_map[acc_str]["phone"]
+                if not d.get("delivery_location") and user_map[acc_str]["location"]:
+                    d["delivery_location"] = user_map[acc_str]["location"]
+            elif not d.get("accepted_by_name"):
+                d["accepted_by_name"] = acc_str if not acc_str.startswith("user_") else "Relief Partner"
+        vol = d.get("assigned_volunteer_uid")
+        if vol:
+            vol_str = str(vol)
+            if vol_str in user_map:
+                if (not d.get("volunteer_name") or d.get("volunteer_name") == vol_str) and user_map[vol_str]["name"]:
+                    d["volunteer_name"] = user_map[vol_str]["name"]
+                    d["assigned_volunteer_id"] = user_map[vol_str]["name"]
+                if not d.get("volunteer_phone") and user_map[vol_str]["phone"]:
+                    d["volunteer_phone"] = user_map[vol_str]["phone"]
         enriched.append(_format_donation_response(d))
     return enriched
 
@@ -696,8 +744,8 @@ def redact_donation_otp(doc: dict, current_user: dict | None = None, force_strip
     return doc
 
 
-async def get_donations(status: str | None = None, donor_id: str | None = None, skip: int = 0, limit: int = 100, current_user: dict | None = None) -> list:
-    query = {}
+async def get_donations(status: str | None = None, donor_id: str | None = None, skip: int = 0, limit: int = 500, current_user: dict | None = None) -> list:
+    query: dict[str, Any] = {"status": {"$nin": ["AUTO_REJECTED", "DELETED"]}}
     if status and status.upper() != "ALL":
         query["status"] = {"$regex": f"^{re.escape(status)}$", "$options": "i"}
     if donor_id:
@@ -762,24 +810,27 @@ async def accept_donation(
     doc_id = doc["_id"]
     current_status = str(doc.get("status", "")).upper()
 
-    resolved_ngo_name = (ngo_name or "").strip()
-    if not resolved_ngo_name:
-        ngo_user = await mongodb.db.users.find_one(
-            {"$or": [{"firebase_uid": ngo_id}, {"id": ngo_id}, {"email": ngo_id}]},
-            {"name": 1},
-        )
-        resolved_ngo_name = (ngo_user.get("name") if ngo_user else None) or ngo_id
+    ngo_user = await mongodb.db.users.find_one(
+        {"$or": [{"firebase_uid": ngo_id}, {"id": ngo_id}, {"email": ngo_id}, {"phone": ngo_id}]},
+        {"name": 1, "phone": 1, "location": 1},
+    )
+    resolved_ngo_name = (ngo_name or (ngo_user.get("name") if ngo_user else None) or ngo_id).strip()
+    resolved_ngo_phone = str((ngo_user.get("phone") if ngo_user else "") or "").strip()
+    resolved_ngo_loc = str((ngo_user.get("location") if ngo_user else "") or "").strip()
 
     is_own_vehicle = (
         str(delivery_mode or "").upper() == "RECEIVER_OWN_VEHICLE"
         or "own vehicle" in str(volunteer_name or "").lower()
     )
+    is_volunteer_requested = str(delivery_mode or "").upper() == "VOLUNTEER_REQUESTED"
 
     desired_status = (target_status or "MATCHED").upper()
+    if is_volunteer_requested and desired_status in {"MATCHED", "ACCEPTED", "AVAILABLE", ""}:
+        desired_status = "VOLUNTEER_REQUESTED"
     if is_own_vehicle and desired_status == "IN_TRANSIT":
         # Own-vehicle receivers must collect from donor with Donor's Pickup OTP first (ACCEPTED -> IN_TRANSIT)
         desired_status = "ACCEPTED"
-    if desired_status not in {"MATCHED", "ACCEPTED", "IN_TRANSIT"}:
+    if desired_status not in {"MATCHED", "ACCEPTED", "VOLUNTEER_REQUESTED", "AWAITING_VOLUNTEER", "IN_TRANSIT"}:
         desired_status = "MATCHED"
 
     # Idempotent retry guard: if ALREADY accepted by THIS SAME receiver mid-flow,
@@ -792,12 +843,20 @@ async def accept_donation(
     if current_status in _ACTIVE_ACCEPTED_STATUSES:
         if ngo_id in existing_accepters:
             update_retry: dict[str, Any] = {"updated_at": datetime.now(timezone.utc)}
-            if desired_status == "IN_TRANSIT" and current_status in {"MATCHED", "ACCEPTED"}:
+            if desired_status == "VOLUNTEER_REQUESTED" and current_status in {"MATCHED", "ACCEPTED"}:
+                update_retry["status"] = "VOLUNTEER_REQUESTED"
+                update_retry["delivery_mode"] = "VOLUNTEER_REQUESTED"
+            elif desired_status == "IN_TRANSIT" and current_status in {"MATCHED", "ACCEPTED"}:
                 update_retry["status"] = "IN_TRANSIT"
-            if volunteer_name and not doc.get("volunteer_name"):
-                update_retry["volunteer_name"] = volunteer_name
+            if volunteer_name and volunteer_name.strip() and not doc.get("volunteer_name"):
+                update_retry["volunteer_name"] = volunteer_name.strip()
+                update_retry["assigned_volunteer_id"] = volunteer_name.strip()
             if not doc.get("accepted_by_name") and resolved_ngo_name:
                 update_retry["accepted_by_name"] = resolved_ngo_name
+            if resolved_ngo_loc and not doc.get("delivery_location"):
+                update_retry["delivery_location"] = resolved_ngo_loc
+            if resolved_ngo_phone and not doc.get("receiver_phone"):
+                update_retry["receiver_phone"] = resolved_ngo_phone
             canonical_order, canonical_otp = _derive_canonical_order_and_otp(doc)
             update_retry.update({
                 "food_order_id": canonical_order,
@@ -823,7 +882,7 @@ async def accept_donation(
             {"accepted_by_ngo_id": ngo_id},
             {"matched_receiver": ngo_id},
         ],
-        "status": {"$in": list(_ACTIVE_ACCEPTED_STATUSES | {"ARRIVED", "VOLUNTEER_ON_THE_WAY"})},
+        "status": {"$in": list(_ACTIVE_ACCEPTED_STATUSES)},
     })
     if active_blocking:
         active_order = active_blocking.get("food_order_id") or active_blocking.get("donation_id") or str(active_blocking["_id"])
@@ -841,10 +900,13 @@ async def accept_donation(
 
     update_fields = {
         "status": desired_status,
+        "ngo_id": ngo_id,
         "accepted_by": ngo_id,
         "accepted_by_name": resolved_ngo_name,
         "matched_receiver": ngo_id,
         "accepted_by_ngo_id": ngo_id,
+        **({"receiver_phone": resolved_ngo_phone} if resolved_ngo_phone else {}),
+        **({"delivery_location": resolved_ngo_loc} if resolved_ngo_loc else {}),
         "food_order_id": food_order_id,
         "donation_id": food_order_id,
         "pickup_otp": handover_otp,
@@ -859,8 +921,9 @@ async def accept_donation(
         "otp_expires_at": now + timedelta(hours=12),
         "updated_at": now,
     }
-    if volunteer_name:
-        update_fields["volunteer_name"] = volunteer_name
+    if volunteer_name and volunteer_name.strip():
+        update_fields["volunteer_name"] = volunteer_name.strip()
+        update_fields["assigned_volunteer_id"] = volunteer_name.strip()
 
     result = await mongodb.db.donations.find_one_and_update(
         {"_id": doc_id, "status": {"$in": list(_CLAIMABLE_STATUSES)}},
@@ -998,10 +1061,17 @@ async def assign_volunteer_to_donation(
     resolved_vol_name = (volunteer_name or (vol_doc.get("name") if vol_doc else None) or "Verified Volunteer").strip()
     resolved_vol_phone = (volunteer_phone or (vol_doc.get("phone") if vol_doc else None) or "").strip()
     now_utc = datetime.now(timezone.utc)
-    next_status = target_status.upper() if target_status and target_status.upper() in {"PICKUP_ASSIGNED", "ASSIGNED", "IN_TRANSIT"} else "PICKUP_ASSIGNED"
+    next_status = target_status.upper() if target_status and target_status.upper() in {"PICKUP_ASSIGNED", "ASSIGNED", "VOLUNTEER_ASSIGNED", "IN_TRANSIT"} else "PICKUP_ASSIGNED"
 
     result = await mongodb.db.donations.find_one_and_update(
-        {"_id": doc_id},
+        {
+            "_id": doc_id,
+            "status": {"$nin": ["CANCELLED", "EXPIRED", "COMPLETED", "DELIVERED", "REJECTED", "AUTO_REJECTED"]},
+            "$or": [
+                {"assigned_volunteer_uid": {"$in": [None, ""]}},
+                {"assigned_volunteer_uid": volunteer_uid},
+            ],
+        },
         {"$set": {
             "status": next_status,
             "assigned_volunteer_uid": volunteer_uid,
@@ -1013,6 +1083,8 @@ async def assign_volunteer_to_donation(
         }},
         return_document=True,
     )
+    if not result:
+        raise HTTPException(status_code=409, detail="This delivery mission was just claimed by another volunteer or is no longer open.")
     don_id_str = str(doc_id)
     canonical_order, canonical_otp = _derive_canonical_order_and_otp(result or doc)
     dropoff_addr = (doc.get("accepted_by_name") or doc.get("matched_receiver") or "Assigned Receiver Hub")
@@ -1061,6 +1133,125 @@ async def assign_volunteer_to_donation(
             ))
         except Exception:
             pass
+
+    res = await _enrich_donation_names([result or doc])
+    return redact_donation_otp(res[0], current_user=current_user)
+
+
+_ALLOWED_TRACKING_TRANSITIONS = {
+    "AVAILABLE": {"MATCHED", "ACCEPTED", "VOLUNTEER_REQUESTED", "CANCELLED"},
+    "PENDING": {"MATCHED", "ACCEPTED", "VOLUNTEER_REQUESTED", "CANCELLED"},
+    "MATCHING": {"MATCHED", "ACCEPTED", "VOLUNTEER_REQUESTED", "CANCELLED"},
+    "MATCHED": {"VOLUNTEER_REQUESTED", "ACCEPTED", "PICKUP_ASSIGNED", "ASSIGNED", "IN_TRANSIT", "CANCELLED"},
+    "ACCEPTED": {"VOLUNTEER_REQUESTED", "PICKUP_ASSIGNED", "ASSIGNED", "PICKED_UP", "IN_TRANSIT", "DELIVERED", "COMPLETED", "CANCELLED"},
+    "VOLUNTEER_REQUESTED": {"PICKUP_ASSIGNED", "ASSIGNED", "VOLUNTEER_ASSIGNED", "IN_TRANSIT", "CANCELLED"},
+    "AWAITING_VOLUNTEER": {"PICKUP_ASSIGNED", "ASSIGNED", "VOLUNTEER_ASSIGNED", "IN_TRANSIT", "CANCELLED"},
+    "ASSIGNED": {"VOLUNTEER_ON_THE_WAY", "ARRIVED", "PICKED_UP", "IN_TRANSIT", "DELIVERED", "COMPLETED", "CANCELLED"},
+    "PICKUP_ASSIGNED": {"VOLUNTEER_ON_THE_WAY", "ARRIVED", "PICKED_UP", "IN_TRANSIT", "DELIVERED", "COMPLETED", "CANCELLED"},
+    "VOLUNTEER_ASSIGNED": {"VOLUNTEER_ON_THE_WAY", "ARRIVED", "PICKED_UP", "IN_TRANSIT", "DELIVERED", "COMPLETED", "CANCELLED"},
+    "VOLUNTEER_ON_THE_WAY": {"ARRIVED", "PICKED_UP", "IN_TRANSIT", "DELIVERED", "COMPLETED", "CANCELLED"},
+    "ARRIVED": {"PICKED_UP", "IN_TRANSIT", "DELIVERED", "COMPLETED", "CANCELLED"},
+    "PICKED_UP": {"IN_TRANSIT", "DELIVERED", "COMPLETED", "CANCELLED"},
+    "IN_TRANSIT": {"DELIVERED", "COMPLETED", "CANCELLED"},
+    "DELIVERED": {"COMPLETED"},
+}
+
+
+async def update_tracking_status(
+    donation_id: str,
+    new_status: str,
+    current_user: dict,
+    latitude: Optional[float] = None,
+    longitude: Optional[float] = None,
+    notes: Optional[str] = None,
+) -> dict:
+    """Authoritative backend status transition across Donor, Receiver, Volunteer, and Admin."""
+    doc = await _find_donation_doc(donation_id)
+    if not doc:
+        raise HTTPException(status_code=404, detail="Donation not found")
+
+    target_status = new_status.strip().upper()
+    cur_status = str(doc.get("status") or "AVAILABLE").upper()
+    caller_role = str(current_user.get("role") or "").lower()
+    caller_ids = {
+        str(x).strip()
+        for x in (current_user.get("firebase_uid"), current_user.get("id"), current_user.get("_id"))
+        if x
+    }
+
+    is_admin = caller_role == "admin"
+    if not is_admin:
+        authorized_parties = {
+            str(x).strip()
+            for x in (
+                doc.get("donor_id"),
+                doc.get("donor_uid"),
+                doc.get("accepted_by"),
+                doc.get("accepted_by_ngo_id"),
+                doc.get("matched_receiver"),
+                doc.get("assigned_volunteer_uid"),
+            )
+            if x
+        }
+        if not (caller_ids & authorized_parties):
+            raise HTTPException(status_code=403, detail="Only assigned parties or admin can update donation tracking status.")
+
+    if target_status == cur_status:
+        res = await _enrich_donation_names([doc])
+        return redact_donation_otp(res[0], current_user=current_user)
+
+    if not is_admin:
+        allowed = _ALLOWED_TRACKING_TRANSITIONS.get(cur_status, set())
+        if target_status not in allowed:
+            raise HTTPException(status_code=400, detail=f"Invalid status transition from {cur_status} to {target_status}.")
+
+    now_utc = datetime.now(timezone.utc)
+    update_set: dict[str, Any] = {
+        "status": target_status,
+        "updated_at": now_utc,
+    }
+    if target_status in {"PICKED_UP"}:
+        update_set["picked_up_at"] = now_utc
+    elif target_status == "IN_TRANSIT":
+        update_set["in_transit_at"] = now_utc
+    elif target_status == "DELIVERED":
+        update_set["delivered_at"] = now_utc
+    elif target_status == "COMPLETED":
+        update_set["completed_at"] = now_utc
+    if latitude is not None and longitude is not None:
+        update_set["live_latitude"] = latitude
+        update_set["live_longitude"] = longitude
+    if notes:
+        update_set["tracking_notes"] = notes
+
+    result = await mongodb.db.donations.find_one_and_update(
+        {"_id": doc["_id"]},
+        {"$set": update_set},
+        return_document=True,
+    )
+    don_id_str = str(doc["_id"])
+    canonical_order = doc.get("food_order_id") or doc.get("donation_id")
+    ass_status_map = {
+        "PICKUP_ASSIGNED": "ACCEPTED",
+        "VOLUNTEER_ON_THE_WAY": "VOLUNTEER_ON_THE_WAY",
+        "ARRIVED": "ARRIVED",
+        "PICKED_UP": "PICKED_UP",
+        "IN_TRANSIT": "IN_TRANSIT",
+        "DELIVERED": "DELIVERED",
+        "COMPLETED": "COMPLETED",
+        "CANCELLED": "CANCELLED",
+    }
+    if target_status in ass_status_map:
+        ass_or = [{"donation_id": don_id_str}]
+        if canonical_order:
+            ass_or.append({"donation_id": canonical_order})
+        await mongodb.db.assignments.update_many(
+            {"$or": ass_or},
+            {"$set": {"status": ass_status_map[target_status], "updated_at": now_utc}},
+        )
+
+    actor_uid = str(current_user.get("firebase_uid") or current_user.get("id") or "system")
+    await log_audit("Donation", don_id_str, f"STATUS_{target_status}", actor_uid, old_status=cur_status, new_status=target_status)
 
     res = await _enrich_donation_names([result or doc])
     return redact_donation_otp(res[0], current_user=current_user)

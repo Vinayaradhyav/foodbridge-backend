@@ -348,12 +348,22 @@ class WorkflowService:
         assignment_col = await get_assignment_collection()
         now = datetime.now(timezone.utc)
 
+        clean_id = donation_id.strip()
         try:
-            donation = await donation_col.find_one({"_id": ObjectId(donation_id)})
+            donation = await donation_col.find_one({"_id": ObjectId(clean_id)})
         except Exception:
             donation = None
         if not donation:
-            donation = await donation_col.find_one({"$or": [{"donation_id": donation_id}, {"id": donation_id}]})
+            no_hash = clean_id.lstrip("#")
+            variants = list({clean_id, no_hash, f"#{no_hash}", no_hash.upper(), f"#{no_hash.upper()}"})
+            donation = await donation_col.find_one({
+                "$or": [
+                    {"donation_id": {"$in": variants}},
+                    {"food_order_id": {"$in": variants}},
+                    {"order_id": {"$in": variants}},
+                    {"id": {"$in": variants}},
+                ]
+            })
             
         if not donation:
             raise HTTPException(status_code=404, detail="Donation record not found")
