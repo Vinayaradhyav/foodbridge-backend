@@ -560,9 +560,10 @@ class FoodValidationEngine:
         if custom_predictions:
             nf_prob = float(custom_predictions.get("Non_Food_Negative", 0.0))
             food_sum = sum(float(v) for k, v in custom_predictions.items() if k != "Non_Food_Negative")
-            # If the trained neural model has a confident Non_Food_Negative prediction (>= 0.38)
-            # and food sum is not dominant (< 0.60), enforce non-food rejection:
-            if nf_prob >= 0.38 and food_sum < 0.60:
+            # Respect verified culinary/food signals (e.g., volunteers holding trays of cooked meals)
+            # so background hands/aprons do not trigger a false Non_Food_Negative rejection.
+            nf_threshold = 0.80 if has_food_signals else 0.38
+            if nf_prob >= nf_threshold and (not has_food_signals or food_sum < 0.30):
                 return {
                     "is_non_food": True,
                     "detected_label": "Non-Food Object (AI Vision Model)",
@@ -582,7 +583,7 @@ class FoodValidationEngine:
 
             # Custom model explicit Non_Food_Negative class
             if "non_food" in cat_norm:
-                if prob >= 0.38:
+                if prob >= (0.80 if has_food_signals else 0.38):
                     return {
                         "is_non_food": True,
                         "detected_label": "Non-Food Object (AI Classifier)",

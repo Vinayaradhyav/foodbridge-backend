@@ -5,7 +5,7 @@ import time
 import uuid
 import logging
 from collections import defaultdict
-from fastapi import FastAPI, Request, Response, status
+from fastapi import FastAPI, Request, Response, status, Depends
 from fastapi.responses import JSONResponse
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
@@ -13,6 +13,7 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from app.database.mongodb import connect_to_mongo, close_mongo_connection, mongodb
 from app.core.firebase_config import initialize_firebase, get_firebase_status
+from app.core.security import get_current_admin_user
 
 logger = logging.getLogger("food_bridge")
 logging.basicConfig(level=logging.INFO)
@@ -346,8 +347,8 @@ async def firebase_health_check():
     )
 
 @app.get("/api/audit/errors", tags=["Audit"])
-async def get_recent_errors():
-    """Retrieve recent server runtime error logs (Item 15: Error tracking)."""
+async def get_recent_errors(current_user: dict = Depends(get_current_admin_user)):
+    """Retrieve recent server runtime error logs (Admin only)."""
     return {"count": len(_recent_error_logs), "errors": list(reversed(_recent_error_logs))}
 
 # ==================== ROUTERS ====================
