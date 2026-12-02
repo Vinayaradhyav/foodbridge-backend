@@ -1062,8 +1062,31 @@ async def cancel_donation(donation_id: str, donor_id: str) -> dict:
         {"$set": {"status": "CANCELLED", "updated_at": now_utc}},
     )
     await log_audit("Donation", don_id_str, "DONATION_CANCELLED", donor_id, old_status=doc.get("status"), new_status="CANCELLED")
+    if doc.get("assigned_volunteer_uid"):
+        await _sync_volunteer_availability_on_finish(str(doc["assigned_volunteer_uid"]), now_utc)
     res = await _enrich_donation_names([result])
     return res[0]
+
+
+async def _sync_volunteer_availability_on_finish(volunteer_uid: str, now_utc: datetime) -> None:
+    """Restore volunteer status to Available once they have no remaining active deliveries."""
+    if not volunteer_uid or not volunteer_uid.strip():
+        return
+    remaining = await mongodb.db.donations.count_documents({
+        "$or": [{"assigned_volunteer_uid": volunteer_uid}, {"volunteer_uid": volunteer_uid}],
+        "status": {"$in": [
+            "ASSIGNED", "PICKUP_ASSIGNED", "VOLUNTEER_ASSIGNED",
+            "VOLUNTEER_ON_THE_WAY", "ARRIVED", "PICKED_UP", "IN_TRANSIT",
+        ]},
+    })
+    if remaining == 0:
+        await mongodb.db.users.update_one(
+            {
+                "$or": [{"firebase_uid": volunteer_uid}, {"id": volunteer_uid}],
+                "availability_status": {"$ne": "Unavailable"},
+            },
+            {"$set": {"availability_status": "Available", "updated_at": now_utc}},
+        )
 
 
 async def assign_volunteer_to_donation(
@@ -1074,7 +1097,7 @@ async def assign_volunteer_to_donation(
     target_status: str = "PICKUP_ASSIGNED",
     current_user: dict | None = None,
 ) -> dict:
-    """Assigns a verified volunteer atomically, records assignment, and notifies Donor + Assigned Receiver."""
+    """Assigns a verified volunteer atomically (enforcing 1 active delivery per volunteer), records assignment, sets Busy status, and notifies Donor + Receiver."""
     doc = await _find_donation_doc(donation_id)
     if not doc:
         raise HTTPException(status_code=404, detail="Donation not found")
@@ -1088,10 +1111,41 @@ async def assign_volunteer_to_donation(
     if existing_vol_uid and existing_vol_uid != volunteer_uid:
         raise HTTPException(status_code=409, detail="This delivery mission is already claimed by another volunteer.")
 
+    # Single active delivery rule: a volunteer can handle ONLY one active delivery at a time
+    active_vol_statuses = [
+        "ASSIGNED",
+        "PICKUP_ASSIGNED",
+        "VOLUNTEER_ASSIGNED",
+        "VOLUNTEER_ON_THE_WAY",
+        "ARRIVED",
+        "PICKED_UP",
+        "IN_TRANSIT",
+    ]
+    caller_role = str((current_user or {}).get("role") or "").lower()
     vol_doc = await mongodb.db.users.find_one(
         {"$or": [{"firebase_uid": volunteer_uid}, {"id": volunteer_uid}]},
-        {"name": 1, "phone": 1},
+        {"name": 1, "phone": 1, "availability_status": 1},
     )
+    if caller_role != "admin":
+        if str((vol_doc or {}).get("availability_status") or "").strip().lower() == "unavailable":
+            raise HTTPException(
+                status_code=409,
+                detail="Your status is currently Offline/Unavailable. Switch to Available before accepting a delivery.",
+            )
+        active_other = await mongodb.db.donations.find_one({
+            "_id": {"$ne": doc_id},
+            "status": {"$in": active_vol_statuses},
+            "$or": [
+                {"assigned_volunteer_uid": volunteer_uid},
+                {"volunteer_uid": volunteer_uid},
+            ],
+        })
+        if active_other:
+            active_order = active_other.get("food_order_id") or active_other.get("donation_id") or str(active_other["_id"])
+            raise HTTPException(
+                status_code=409,
+                detail=f"You already have an active delivery in progress ({active_order}). Complete it before accepting another pickup.",
+            )
     resolved_vol_name = (volunteer_name or (vol_doc.get("name") if vol_doc else None) or "Verified Volunteer").strip()
     resolved_vol_phone = (volunteer_phone or (vol_doc.get("phone") if vol_doc else None) or "").strip()
     now_utc = datetime.now(timezone.utc)
@@ -1164,6 +1218,12 @@ async def assign_volunteer_to_donation(
         upsert=True,
     )
     await log_audit("Donation", don_id_str, "VOLUNTEER_ASSIGNED", volunteer_uid, old_status=cur_status, new_status=next_status)
+
+    # Mark volunteer as Busy while actively assigned to this delivery
+    await mongodb.db.users.update_one(
+        {"$or": [{"firebase_uid": volunteer_uid}, {"id": volunteer_uid}]},
+        {"$set": {"availability_status": "Busy", "updated_at": now_utc}},
+    )
 
     phone_note = f" ({resolved_vol_phone})" if resolved_vol_phone else ""
     if doc.get("donor_id"):
@@ -1308,6 +1368,9 @@ async def update_tracking_status(
 
     actor_uid = str(current_user.get("firebase_uid") or current_user.get("id") or "system")
     await log_audit("Donation", don_id_str, f"STATUS_{target_status}", actor_uid, old_status=cur_status, new_status=target_status)
+
+    if target_status in {"DELIVERED", "COMPLETED", "CANCELLED"} and doc.get("assigned_volunteer_uid"):
+        await _sync_volunteer_availability_on_finish(str(doc["assigned_volunteer_uid"]), now_utc)
 
     res = await _enrich_donation_names([result or doc])
     return redact_donation_otp(res[0], current_user=current_user)

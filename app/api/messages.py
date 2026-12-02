@@ -210,3 +210,26 @@ async def report_message(
         details=payload.details
     )
     return {"status": "reported", "report_id": report["report_id"]}
+
+@router.delete("/{message_id}")
+async def delete_message(
+    message_id: str,
+    current_user: Optional[dict] = Depends(get_optional_current_user)
+):
+    """Permanently delete a single message owned by or addressed to the caller (or admin)."""
+    uid = extract_uid(current_user, fallback="admin")
+    is_admin = bool(current_user and str(current_user.get("role", "")).upper() == "ADMIN")
+    deleted = await MessageService.delete_message(message_id=message_id, user_id=uid, is_admin=is_admin)
+    return {"status": "deleted", "deleted_count": deleted}
+
+@router.delete("/conversation/{other_user_id}")
+async def delete_conversation_history(
+    other_user_id: str,
+    user_id: Optional[str] = Query(None),
+    context_id: Optional[str] = Query(None),
+    current_user: Optional[dict] = Depends(get_optional_current_user)
+):
+    """Permanently delete a private 1-on-1 conversation history requested by the user."""
+    uid = user_id or extract_uid(current_user, fallback="donor_user")
+    deleted = await MessageService.delete_conversation(user_a=uid, user_b=other_user_id, context_id=context_id)
+    return {"status": "deleted", "deleted_count": deleted}

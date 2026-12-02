@@ -380,6 +380,7 @@ class MessageService:
                     don.get("accepted_by_ngo_id"),
                     don.get("matched_receiver"),
                     don.get("assigned_volunteer_id"),
+                    don.get("assigned_volunteer_uid"),
                 )
                 if x
             }
@@ -413,6 +414,7 @@ class MessageService:
                     don.get("accepted_by_ngo_id"),
                     don.get("matched_receiver"),
                     don.get("assigned_volunteer_id"),
+                    don.get("assigned_volunteer_uid"),
                 )
                 if x
             }:
@@ -477,3 +479,52 @@ class MessageService:
             messages.append(doc)
         messages.reverse()
         return messages
+
+    @staticmethod
+    async def delete_message(message_id: str, user_id: str, is_admin: bool = False) -> int:
+        from bson import ObjectId
+        db = get_database()
+        clean_id = message_id.strip()
+        or_id: List[Dict[str, Any]] = [{"message_id": clean_id}, {"id": clean_id}]
+        try:
+            or_id.append({"_id": ObjectId(clean_id)})
+        except Exception:
+            pass
+        doc = await db.messages.find_one({"$or": or_id})
+        if not doc:
+            return 0
+        if not is_admin:
+            uid_l = user_id.strip().lower()
+            s_l = str(doc.get("sender_id") or "").strip().lower()
+            r_l = str(doc.get("recipient_id") or "").strip().lower()
+            if uid_l not in {s_l, r_l}:
+                return 0
+        res = await db.messages.delete_one({"_id": doc["_id"]})
+        return res.deleted_count
+
+    @staticmethod
+    async def delete_conversation(
+        user_a: str,
+        user_b: str,
+        context_id: Optional[str] = None,
+    ) -> int:
+        db = get_database()
+        a_l = user_a.strip().lower()
+        b_l = user_b.strip().lower()
+        or_filters: List[Dict[str, Any]] = [
+            {"sender_id": {"$in": [user_a.strip(), a_l]}, "recipient_id": {"$in": [user_b.strip(), b_l]}},
+            {"sender_id": {"$in": [user_b.strip(), b_l]}, "recipient_id": {"$in": [user_a.strip(), a_l]}},
+            {"conversation_id": generate_conversation_id(user_a, user_b, "GENERAL", context_id)},
+        ]
+        query: Dict[str, Any] = {"$or": or_filters}
+        if context_id and context_id.strip():
+            clean_ctx = context_id.strip()
+            query = {
+                "$and": [
+                    query,
+                    {"$or": [{"context_id": clean_ctx}, {"donation_id": clean_ctx}, {"conversation_id": {"$regex": clean_ctx, "$options": "i"}}]},
+                ]
+            }
+        res = await db.messages.delete_many(query)
+        await db.conversations.delete_many({"conversation_id": generate_conversation_id(user_a, user_b, "GENERAL", context_id)})
+        return res.deleted_count

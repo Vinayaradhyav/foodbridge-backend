@@ -168,6 +168,17 @@ class ProfileUpdateRequest(BaseModel):
     id_proof_number_masked: Optional[str] = None
     latitude: Optional[float] = None
     longitude: Optional[float] = None
+    availability_status: Optional[str] = None
+    vehicle_available: Optional[bool] = None
+    vehicle_type: Optional[str] = None
+    vehicle_capacity: Optional[str] = None
+    food_capacity: Optional[int] = None
+    beneficiary_capacity: Optional[int] = None
+    fleet_count: Optional[int] = None
+    storage_facilities: Optional[str] = None
+    operating_hours: Optional[str] = None
+    donation_preferences: Optional[Dict[str, Any]] = None
+    notification_settings: Optional[Dict[str, Any]] = None
 
 
 class ProfileImageBase64Request(BaseModel):

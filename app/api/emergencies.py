@@ -258,11 +258,20 @@ async def create_emergency(request: EmergencyRequestCreate):
         raise HTTPException(status_code=500, detail=str(e))
 
 @router.get("/", response_model=List[EmergencyRequestResponse])
-async def list_active_emergencies():
+async def list_active_emergencies(
+    include_closed: Optional[bool] = None,
+    current_user: Optional[dict] = Depends(get_optional_current_user),
+):
     """
-    List all active emergency requests, sorted by priority score (highest first).
+    List active emergency requests sorted by priority score.
+    For donors (or ?include_closed=false), excludes emergencies already claimed/fulfilled by another donor.
     """
-    return await EmergencyService.get_active_emergencies()
+    caller_role = str((current_user or {}).get("role") or "").strip().lower()
+    if include_closed is None:
+        effective_include_closed = caller_role != "donor"
+    else:
+        effective_include_closed = include_closed
+    return await EmergencyService.get_active_emergencies(include_closed=effective_include_closed)
 
 @router.get("/{request_id}", response_model=EmergencyRequestResponse)
 async def get_emergency(request_id: str):

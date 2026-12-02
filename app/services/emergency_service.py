@@ -161,15 +161,39 @@ class EmergencyService:
         return EmergencyRequestResponse(**emergency_dict)
 
     @staticmethod
-    async def get_active_emergencies() -> List[Dict[str, Any]]:
-        query = {"status": {"$nin": ["CANCELLED", "DELETED", "REJECTED"]}}
+    async def get_active_emergencies(include_closed: bool = True) -> List[Dict[str, Any]]:
+        if include_closed:
+            query: Dict[str, Any] = {"status": {"$nin": ["CANCELLED", "DELETED", "REJECTED"]}}
+        else:
+            query = {
+                "status": {"$in": ["OPEN", "AVAILABLE", "BROADCAST", "ACTIVE", "MATCHING", "CREATED"]},
+                "$or": [
+                    {"assigned_donor_id": None},
+                    {"assigned_donor_id": ""},
+                    {"assigned_donor_id": {"$exists": False}},
+                ],
+            }
         seen_ids = set()
         merged = []
+
+        def _is_still_open(e: dict) -> bool:
+            if include_closed:
+                return True
+            if str(e.get("assigned_donor_id") or "").strip():
+                return False
+            try:
+                qty = float(e.get("quantity") or 0)
+                ful = float(e.get("fulfilled_quantity") or 0)
+                if qty > 0 and ful >= qty:
+                    return False
+            except Exception:
+                pass
+            return True
 
         cursor1 = mongodb.db.emergencies.find(query).sort("created_at", -1)
         async for e in cursor1:
             req_id = e.get("request_id") or str(e["_id"])
-            if req_id not in seen_ids:
+            if req_id not in seen_ids and _is_still_open(e):
                 seen_ids.add(req_id)
                 e["_id"] = str(e["_id"])
                 e["request_id"] = req_id
@@ -180,7 +204,7 @@ class EmergencyService:
         cursor2 = mongodb.db.emergency_requests.find(query).sort("created_at", -1)
         async for e in cursor2:
             req_id = e.get("request_id") or str(e["_id"])
-            if req_id not in seen_ids:
+            if req_id not in seen_ids and _is_still_open(e):
                 seen_ids.add(req_id)
                 e["_id"] = str(e["_id"])
                 e["request_id"] = req_id
