@@ -418,5 +418,18 @@ from fastapi.staticfiles import StaticFiles
 
 uploads_dir = os.path.join(os.path.dirname(os.path.dirname(__file__)), "uploads")
 os.makedirs(os.path.join(uploads_dir, "donations"), exist_ok=True)
+
+@app.get("/uploads/donations/{file_id}")
+async def serve_legacy_donation_upload(file_id: str):
+    from app.services import donation_service
+    media_bytes = await donation_service.get_donation_media_bytes(file_id)
+    if not media_bytes:
+        return JSONResponse(status_code=404, content={"detail": "Donation image not found"})
+    return Response(
+        content=media_bytes,
+        media_type="image/jpeg",
+        headers={"Cache-Control": "public, max-age=86400"},
+    )
+
 app.mount("/uploads", StaticFiles(directory=uploads_dir), name="uploads")
 

@@ -60,6 +60,9 @@ class DonationBase(BaseModel):
     temperature_c: Optional[float] = None
     humidity_pct: Optional[float] = None
     ai_risk_score: Optional[float] = None
+    donor_has_transport: Optional[bool] = None
+    delivery_mode: Optional[str] = None
+    is_emergency: Optional[bool] = False
 
 class DonationCreate(DonationBase):
     idempotency_key: Optional[str] = None
@@ -114,6 +117,7 @@ class DonationResponse(DonationBase):
     delivery_otp: Optional[str] = None
     handover_otp: Optional[str] = None
     delivery_mode: Optional[str] = None
+    donor_has_transport: Optional[bool] = None
     is_own_vehicle: Optional[bool] = None
     rejected_by: Optional[list[str]] = []
 

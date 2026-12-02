@@ -431,6 +431,9 @@ async def create_donation(donor_id: str, donation) -> dict:
             continue
 
         clean_b64 = raw_str.split(",", 1)[1] if "," in raw_str else raw_str
+        clean_b64 = re.sub(r"\s+", "", clean_b64)
+        if len(clean_b64) % 4 != 0:
+            clean_b64 += "=" * (4 - (len(clean_b64) % 4))
         try:
             img_bytes = base64.b64decode(clean_b64)
             if len(img_bytes) > 100:
@@ -452,16 +455,41 @@ async def create_donation(donor_id: str, donation) -> dict:
                         "verified_at": now.isoformat()
                     }
 
+                resample_filter = getattr(getattr(Image, "Resampling", Image), "LANCZOS", Image.BICUBIC)
+                if max(pil_img.size) > 1024:
+                    pil_img.thumbnail((1024, 1024), resample_filter)
+                jpeg_buf = io.BytesIO()
+                pil_img.save(jpeg_buf, "JPEG", quality=82, optimize=True)
+                jpeg_bytes = jpeg_buf.getvalue()
+
                 file_id = f"don_{uuid.uuid4().hex[:12]}_{idx}.jpg"
                 save_path = os.path.join(uploads_dir, "donations", file_id)
-                pil_img.save(save_path, "JPEG", quality=88)
-                file_url = f"/uploads/donations/{file_id}"
+                with open(save_path, "wb") as img_fh:
+                    img_fh.write(jpeg_bytes)
+
+                # Store permanently in MongoDB Atlas so photos never disappear on container restarts
+                await mongodb.db.donation_media.update_one(
+                    {"file_id": file_id},
+                    {
+                        "$set": {
+                            "file_id": file_id,
+                            "content_type": "image/jpeg",
+                            "data_b64": base64.b64encode(jpeg_bytes).decode("ascii"),
+                            "size_bytes": len(jpeg_bytes),
+                            "donor_id": donor_id,
+                            "created_at": now,
+                        }
+                    },
+                    upsert=True,
+                )
+
+                file_url = f"/api/donations/media/{file_id}"
                 saved_images.append(file_url)
                 image_meta.append({
                     "url": file_url,
                     "file_id": file_id,
                     "index": idx,
-                    "size_bytes": len(img_bytes),
+                    "size_bytes": len(jpeg_bytes),
                     "uploaded_at": now.isoformat()
                 })
         except HTTPException:
@@ -1374,6 +1402,26 @@ async def update_tracking_status(
 
     res = await _enrich_donation_names([result or doc])
     return redact_donation_otp(res[0], current_user=current_user)
+
+async def get_donation_media_bytes(file_id: str) -> Optional[bytes]:
+    """Load persisted donation photo bytes from MongoDB Atlas first, then local disk fallback."""
+    import os
+    clean_id = os.path.basename(str(file_id or "").strip())
+    if not clean_id:
+        return None
+    if mongodb.db is not None:
+        media_doc = await mongodb.db.donation_media.find_one({"file_id": clean_id}, {"data_b64": 1})
+        if media_doc and media_doc.get("data_b64"):
+            try:
+                return base64.b64decode(media_doc["data_b64"])
+            except Exception as ex:
+                logger.warning(f"Corrupt media base64 for {clean_id}: {ex}")
+    uploads_dir = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(__file__))), "uploads")
+    disk_path = os.path.join(uploads_dir, "donations", clean_id)
+    if os.path.isfile(disk_path):
+        with open(disk_path, "rb") as fh:
+            return fh.read()
+    return None
 
 class DonationService:
     # Retain the legacy method for matching engine

@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Body, HTTPException, status, Depends
+from fastapi import APIRouter, Body, HTTPException, Response, status, Depends
 from typing import List, Optional
 from pydantic import BaseModel
 from app.schemas.donation import DonationCreate, DonationUpdate, DonationResponse
@@ -7,6 +7,18 @@ from app.services.workflow_service import WorkflowService
 from app.core.security import get_current_user, get_optional_current_user, require_role
 
 router = APIRouter(prefix="/donations", tags=["Donations"])
+
+@router.get("/media/{file_id}")
+async def get_donation_media(file_id: str):
+    """Serve permanently persisted donation photos from MongoDB Atlas / disk fallback."""
+    media_bytes = await donation_service.get_donation_media_bytes(file_id)
+    if not media_bytes:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Donation photo not found")
+    return Response(
+        content=media_bytes,
+        media_type="image/jpeg",
+        headers={"Cache-Control": "public, max-age=86400"},
+    )
 
 @router.post("", response_model=DonationResponse)
 async def create_donation(
