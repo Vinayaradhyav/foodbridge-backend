@@ -140,7 +140,10 @@ class EmergencyService:
         if emergency_dict["confirmation_status"] != "draft":
             try:
                 from app.services.matching_engine import MatchingEngine
-                donors = await mongodb.db.users.find({"role": {"$in": ["DONOR", "donor"]}}).to_list(length=150)
+                notified_uids = set()
+                donors = await mongodb.db.users.find(
+                    {"role": {"$in": ["DONOR", "donor"]}, "status": {"$nin": ["suspended", "deleted", "rejected"]}}
+                ).to_list(length=200)
                 for d in donors:
                     d_lat = d.get("latitude")
                     d_lon = d.get("longitude")
@@ -148,13 +151,45 @@ class EmergencyService:
                         dist = MatchingEngine._calculate_distance(data.latitude, data.longitude, float(d_lat), float(d_lon))
                         if dist > 50.0:
                             continue
-                    await create_notification(NotificationCreate(
-                        user_id=str(d.get("firebase_uid") or d.get("_id") or d.get("id")),
-                        title=f"URGENT RELIEF SOS: {data.urgency.value}",
-                        message=f"Need {data.quantity} {data.food_type} for {data.number_of_people} people at {data.location}.",
-                        type="EMERGENCY_BROADCAST",
-                        related_entity_id=req_id
-                    ))
+                    uid = str(d.get("firebase_uid") or d.get("_id") or d.get("id") or "")
+                    if uid and uid not in notified_uids:
+                        notified_uids.add(uid)
+                        await create_notification(NotificationCreate(
+                            user_id=uid,
+                            title=f"URGENT RELIEF SOS: {data.urgency.value}",
+                            message=f"Need {data.quantity} {data.food_type} for {data.number_of_people} people at {data.location}.",
+                            type="EMERGENCY_BROADCAST",
+                            related_entity_id=req_id,
+                        ))
+
+                volunteers = await mongodb.db.users.find(
+                    {"role": {"$in": ["VOLUNTEER", "volunteer"]}, "status": {"$nin": ["suspended", "deleted", "rejected"]}}
+                ).to_list(length=200)
+                for v in volunteers:
+                    v_lat = v.get("latitude")
+                    v_lon = v.get("longitude")
+                    if v_lat is not None and v_lon is not None and data.latitude and data.longitude:
+                        dist = MatchingEngine._calculate_distance(data.latitude, data.longitude, float(v_lat), float(v_lon))
+                        if dist > 50.0:
+                            continue
+                    vuid = str(v.get("firebase_uid") or v.get("_id") or v.get("id") or "")
+                    if vuid and vuid not in notified_uids:
+                        notified_uids.add(vuid)
+                        await create_notification(NotificationCreate(
+                            user_id=vuid,
+                            title=f"EMERGENCY DISPATCH SOS: {data.urgency.value}",
+                            message=f"Urgent standby for {data.quantity} {data.food_type} ({data.number_of_people} people) at {data.location}.",
+                            type="EMERGENCY_BROADCAST",
+                            related_entity_id=req_id,
+                        ))
+
+                await create_notification(NotificationCreate(
+                    user_id="admin_broadcast",
+                    title=f"NEW EMERGENCY SOS ({data.urgency.value})",
+                    message=f"{data.quantity} {data.food_type} needed for {data.number_of_people} people at {data.location}.",
+                    type="EMERGENCY_BROADCAST",
+                    related_entity_id=req_id,
+                ))
             except Exception:
                 pass
 
