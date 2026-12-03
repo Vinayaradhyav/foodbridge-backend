@@ -134,7 +134,7 @@ class FoodValidationEngine:
         # Step 3: Pure Human Portrait / Body Filter (Selfies, faces, people without food)
         portrait_result = self._detect_pure_human_portrait(img)
         if portrait_result["is_portrait"]:
-            chroma_check = self._analyze_food_chrominance(img)
+            chroma_check = self._verify_food_chrominance_and_texture(img)
             if not chroma_check.get("has_food_signals", False):
                 return {
                     "validation_status": "IMAGE_REJECTED",
