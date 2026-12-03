@@ -265,7 +265,10 @@ async def verify_receiver_delivery_otp(
     if attempts >= 5:
         raise HTTPException(status_code=429, detail="Too many invalid OTP attempts. Delivery verification locked.")
 
-    stored_otp = str(doc.get("delivery_otp") or doc.get("handover_otp") or doc.get("pickup_otp") or "").strip()
+    if str(doc.get("status") or "").upper() not in ("IN_TRANSIT", "PICKED_UP", "ARRIVED"):
+        raise HTTPException(status_code=400, detail="Step 1 required: Verify Donor Pickup OTP before completing Receiver Handoff.")
+
+    stored_otp = str(doc.get("delivery_otp") or doc.get("handover_otp") or "").strip()
     provided_otp = payload.otp.strip()
     if not stored_otp or len(provided_otp) != 4 or not provided_otp.isdigit() or provided_otp != stored_otp:
         await mongodb.db.donations.update_one(
