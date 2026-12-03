@@ -186,7 +186,7 @@ async def verify_donor_pickup_otp(
         raise HTTPException(status_code=403, detail="Account suspended due to 3 consecutive invalid OTP attempts. Contact Admin for review.")
 
     stored_otp = str(doc.get("pickup_otp") or doc.get("handover_otp") or "").strip()
-    provided_otp = str(payload.otp).strip()
+    provided_otp = payload.otp.strip()
     if not stored_otp or len(provided_otp) != 4 or not provided_otp.isdigit() or provided_otp != stored_otp:
         new_attempts = attempts + 1
         await mongodb.db.donations.update_one(
@@ -266,7 +266,7 @@ async def verify_receiver_delivery_otp(
         raise HTTPException(status_code=429, detail="Too many invalid OTP attempts. Delivery verification locked.")
 
     stored_otp = str(doc.get("delivery_otp") or doc.get("handover_otp") or doc.get("pickup_otp") or "").strip()
-    provided_otp = str(payload.otp).strip()
+    provided_otp = payload.otp.strip()
     if not stored_otp or len(provided_otp) != 4 or not provided_otp.isdigit() or provided_otp != stored_otp:
         await mongodb.db.donations.update_one(
             f,
@@ -503,7 +503,10 @@ async def delete_donation(
     current_user: dict = Depends(require_role(["donor", "admin", "receiver", "volunteer"]))
 ):
     """Delete a donation record permanently."""
-    await donation_service.delete_donation(donation_id=donation_id, current_user=current_user)
+    await donation_service.delete_donation(
+        donation_id=donation_id,
+        donor_id=current_user.get("firebase_uid", "admin_super"),
+    )
 
 
 # ==================== SMART 15-MIN VOLUNTEER ASSIGNMENT & FALLBACK ====================

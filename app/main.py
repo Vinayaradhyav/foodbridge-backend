@@ -242,7 +242,7 @@ async def global_exception_handler(request: Request, exc: Exception):
     error_id = f"FB-ERR-{uuid.uuid4().hex[:8].upper()}"
     error_record = {
         "error_id": error_id,
-        "path": str(request.url.path),
+        "path": request.url.path,
         "method": request.method,
         "error_type": type(exc).__name__,
         "message": str(exc),
