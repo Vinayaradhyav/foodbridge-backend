@@ -182,17 +182,27 @@ async def verify_donor_pickup_otp(
             raise HTTPException(status_code=400, detail="Verification OTP has expired.")
 
     attempts = int((raw_doc or {}).get("failed_otp_attempts") or 0)
-    if attempts >= 5:
-        raise HTTPException(status_code=429, detail="Too many invalid OTP attempts. Donation OTP is locked for security review.")
+    if attempts >= 3:
+        raise HTTPException(status_code=403, detail="Account suspended due to 3 consecutive invalid OTP attempts. Contact Admin for review.")
 
     stored_otp = str(doc.get("pickup_otp") or doc.get("handover_otp") or "").strip()
     provided_otp = str(payload.otp).strip()
     if not stored_otp or len(provided_otp) != 4 or not provided_otp.isdigit() or provided_otp != stored_otp:
+        new_attempts = attempts + 1
         await mongodb.db.donations.update_one(
             f,
             {"$inc": {"failed_otp_attempts": 1}, "$set": {"updated_at": now}},
         )
-        raise HTTPException(status_code=400, detail="Invalid Donor Pickup OTP. Ask the donor for their confidential 4-digit handover PIN.")
+        if new_attempts >= 3:
+            uid = current_user.get("firebase_uid") or current_user.get("user_id")
+            if uid:
+                await mongodb.db.users.update_one(
+                    {"$or": [{"firebase_uid": uid}, {"user_id": uid}]},
+                    {"$set": {"status": "suspended", "verification_status": "SUSPENDED", "suspension_reason": "3 consecutive invalid handover OTP attempts.", "updated_at": now}},
+                )
+            raise HTTPException(status_code=403, detail="Account suspended due to 3 consecutive invalid OTP attempts. Contact Admin for review.")
+        remaining = 3 - new_attempts
+        raise HTTPException(status_code=400, detail=f"Invalid Donor Pickup OTP. {remaining} attempt(s) remaining before account suspension.")
 
     await mongodb.db.donations.update_one(
         f,

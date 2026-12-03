@@ -59,6 +59,7 @@ async def transcribe_with_groq(audio_bytes: bytes, filename: str, language: str,
     data = {
         "model": os.getenv("GROQ_STT_MODEL", "whisper-large-v3-turbo"),
         "language": base_lang if base_lang in ("en", "hi", "ta", "te", "kn") else "en",
+        "prompt": "FoodBridge food rescue, cooked meals, rice, biryani, chapati, emergency SOS, people, Bengaluru, Mysuru, kg, plates.",
         "response_format": "verbose_json",
         "temperature": 0.0,
     }
