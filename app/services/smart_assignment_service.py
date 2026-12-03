@@ -5,7 +5,7 @@ from typing import Any, Dict, List, Optional
 from bson import ObjectId
 from fastapi import HTTPException
 
-from app.core.database import mongodb
+from app.database.mongodb import mongodb
 from app.services.notification_service import NotificationService
 
 logger = logging.getLogger("food_bridge.smart_assignment")

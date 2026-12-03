@@ -549,7 +549,7 @@ async def get_smart_delivery_tracking(
 ):
     """Return live 15-min assignment stage, waiting duration, remaining time, and alternative options."""
     from datetime import datetime, timezone
-    from app.core.database import mongodb
+    from app.database.mongodb import mongodb
     from app.services.smart_assignment_service import _donation_filter, _parse_dt, SmartAssignmentService
     doc = await mongodb.db.donations.find_one(_donation_filter(donation_id))
     if not doc:
@@ -607,7 +607,7 @@ async def admin_delivery_coordination(
     current_user: dict = Depends(require_role(["admin"]))
 ):
     """Admin delivery coordination metrics: >5m, >10m, >15m escalated, rejected, expired, alternatives."""
-    from app.core.database import mongodb
+    from app.database.mongodb import mongodb
     cursor = mongodb.db.donations.find(
         {"assignment_status": {"$exists": True}}
     ).sort("updated_at", -1).limit(100)
