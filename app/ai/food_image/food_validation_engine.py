@@ -272,9 +272,9 @@ class FoodValidationEngine:
                 "confidence": 0.50,
                 "detected_object": "Unidentified Object / Ambiguous Content",
                 "rejection_category": "Ambiguous Content",
-                "message": "⚠️ AMBIGUOUS IMAGE: The image could not be verified as edible food or groceries. Please provide a clear, well-lit photo of the food donation.",
+                "message": "⚠️ AMBIGUOUS IMAGE: Visual signals are subtle; allowed with manual donor confirmation.",
                 "requires_manual_review": True,
-                "allow_submission": False,
+                "allow_submission": True,
                 "metrics": chroma_result
             }
 
