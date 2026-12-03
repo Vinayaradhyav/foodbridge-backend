@@ -682,7 +682,14 @@ def _format_donation_response(doc: dict) -> dict:
     doc["food_order_id"] = canonical_order
     doc["donation_id"] = canonical_order
     doc["pickup_otp"] = canonical_otp
-    doc["delivery_otp"] = canonical_otp
+    existing_deliv = str(doc.get("delivery_otp") or "").strip()
+    if existing_deliv and len(existing_deliv) == 4 and existing_deliv.isdigit() and existing_deliv != canonical_otp:
+        doc["delivery_otp"] = existing_deliv
+    else:
+        derived_deliv = f"{((int(canonical_otp) + 3719) % 9000) + 1000}" if str(canonical_otp).isdigit() else "8421"
+        if derived_deliv == canonical_otp:
+            derived_deliv = "8421" if canonical_otp != "8421" else "5937"
+        doc["delivery_otp"] = derived_deliv
     doc["handover_otp"] = canonical_otp
 
     # Normalize meals count cleanly
