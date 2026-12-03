@@ -134,16 +134,18 @@ class FoodValidationEngine:
         # Step 3: Pure Human Portrait / Body Filter (Selfies, faces, people without food)
         portrait_result = self._detect_pure_human_portrait(img)
         if portrait_result["is_portrait"]:
-            return {
-                "validation_status": "IMAGE_REJECTED",
-                "is_valid_food": False,
-                "confidence": portrait_result["confidence"],
-                "detected_object": "Human Face / Portrait (Non-Food)",
-                "rejection_category": "Human Portraits & Bodies",
-                "message": "⛔ NON-FOOD REJECTED: Human portrait or selfie detected without eligible donation food. Please capture the food item being donated.",
-                "requires_manual_review": False,
-                "allow_submission": False
-            }
+            chroma_check = self._analyze_food_chrominance(img)
+            if not chroma_check.get("has_food_signals", False):
+                return {
+                    "validation_status": "IMAGE_REJECTED",
+                    "is_valid_food": False,
+                    "confidence": portrait_result["confidence"],
+                    "detected_object": "Human Face / Portrait (Non-Food)",
+                    "rejection_category": "Human Portraits & Bodies",
+                    "message": "⛔ NON-FOOD REJECTED: Human portrait or selfie detected without eligible donation food. Please capture the food item being donated.",
+                    "requires_manual_review": False,
+                    "allow_submission": False
+                }
 
         # Step 3b: Document, Books & Printed Paper Filter
         doc_result = self._detect_document_or_paper(img)
