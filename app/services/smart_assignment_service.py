@@ -6,7 +6,34 @@ from bson import ObjectId
 from fastapi import HTTPException
 
 from app.database.mongodb import mongodb
-from app.services.notification_service import NotificationService
+from app.services.notification_service import create_notification
+from app.models.notification import NotificationCreate
+
+
+class NotificationService:
+    @staticmethod
+    async def create_notification(user_id: str, title: str, message: str, type: str, related_entity_id: str = ""):
+        try:
+            await create_notification(NotificationCreate(
+                user_id=user_id,
+                title=title,
+                message=message,
+                type=type,
+                related_entity_id=related_entity_id,
+            ))
+        except Exception as exc:
+            logger.warning(f"Notification note for {user_id}: {exc}")
+
+    @staticmethod
+    async def notify_admins(title: str, message: str, type: str, related_entity_id: str = ""):
+        try:
+            admins = await mongodb.db.users.find({"role": "admin"}).to_list(length=20)
+            for adm in admins:
+                aid = str(adm.get("firebase_uid") or adm.get("user_id") or adm.get("_id") or "")
+                if aid:
+                    await NotificationService.create_notification(aid, title, message, type, related_entity_id)
+        except Exception as exc:
+            logger.warning(f"Admin notification note: {exc}")
 
 logger = logging.getLogger("food_bridge.smart_assignment")
 
