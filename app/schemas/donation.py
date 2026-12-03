@@ -63,9 +63,15 @@ class DonationBase(BaseModel):
     donor_has_transport: Optional[bool] = None
     delivery_mode: Optional[str] = None
     is_emergency: Optional[bool] = False
+    emergency_id: Optional[str] = None
 
 class DonationCreate(DonationBase):
     idempotency_key: Optional[str] = None
+    status: Optional[str] = None
+    accepted_by: Optional[str] = None
+    accepted_by_name: Optional[str] = None
+    ngo_id: Optional[str] = None
+    delivery_location: Optional[str] = None
 
 class DonationUpdate(BaseModel):
     food_name: Optional[str] = None

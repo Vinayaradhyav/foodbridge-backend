@@ -1087,6 +1087,55 @@ async def _sync_volunteer_availability_on_finish(volunteer_uid: str, now_utc: da
         )
 
 
+async def _sync_linked_emergency_on_donation_change(
+    doc: dict,
+    new_status: str,
+    now_utc: datetime,
+    volunteer_uid: Optional[str] = None,
+    volunteer_name: Optional[str] = None,
+    volunteer_phone: Optional[str] = None,
+    step_label: Optional[str] = None,
+) -> None:
+    """Keeps the linked emergency SOS document and delivery_timeline synchronized across every volunteer/delivery transition."""
+    emg_id = str(doc.get("emergency_id") or "").strip()
+    if not emg_id:
+        return
+    upper_st = new_status.strip().upper()
+    emg_status = "FULFILLED" if upper_st in {"DELIVERED", "RECEIVER_CONFIRMED", "COMPLETED"} else (
+        "IN_TRANSIT" if upper_st in {"PICKED_UP", "IN_TRANSIT", "ARRIVED", "VOLUNTEER_ON_THE_WAY"} else "ASSIGNED"
+    )
+    patch: dict[str, Any] = {
+        "status": emg_status,
+        "delivery_status": upper_st,
+        "updated_at": now_utc,
+    }
+    if upper_st in {"VOLUNTEER_REQUESTED", "AWAITING_VOLUNTEER"}:
+        patch["assigned_volunteer_id"] = None
+        patch["assigned_volunteer_name"] = None
+        patch["assigned_volunteer_phone"] = None
+    elif volunteer_uid or volunteer_name:
+        patch["assigned_volunteer_id"] = volunteer_uid or doc.get("assigned_volunteer_uid")
+        patch["assigned_volunteer_name"] = volunteer_name or doc.get("volunteer_name")
+        if volunteer_phone is not None:
+            patch["assigned_volunteer_phone"] = volunteer_phone
+    if upper_st in {"DELIVERED", "RECEIVER_CONFIRMED", "COMPLETED"}:
+        patch["fulfilled_quantity"] = int(doc.get("number_of_meals") or doc.get("quantity") or 0)
+
+    tl_entry = {
+        "step": upper_st,
+        "label": step_label or upper_st.replace("_", " ").title(),
+        "actor": volunteer_name or doc.get("volunteer_name") or doc.get("accepted_by_name") or doc.get("donor_name") or "Dispatch",
+        "timestamp": now_utc.isoformat(),
+        "status": "DONE",
+    }
+    try:
+        q = {"$or": [{"request_id": emg_id}, {"linked_donation_id": str(doc.get("food_order_id") or doc.get("donation_id") or "")}]}
+        await mongodb.db.emergencies.update_many(q, {"$set": patch, "$push": {"delivery_timeline": tl_entry}})
+        await mongodb.db.emergency_requests.update_many(q, {"$set": patch, "$push": {"delivery_timeline": tl_entry}})
+    except Exception:
+        pass
+
+
 async def assign_volunteer_to_donation(
     donation_id: str,
     volunteer_uid: str,
@@ -1216,6 +1265,15 @@ async def assign_volunteer_to_donation(
         upsert=True,
     )
     await log_audit("Donation", don_id_str, "VOLUNTEER_ASSIGNED", volunteer_uid, old_status=cur_status, new_status=next_status)
+    await _sync_linked_emergency_on_donation_change(
+        result or doc,
+        next_status,
+        now_utc,
+        volunteer_uid=volunteer_uid,
+        volunteer_name=resolved_vol_name,
+        volunteer_phone=resolved_vol_phone,
+        step_label=f"Volunteer Assigned: {resolved_vol_name}",
+    )
 
     # Mark volunteer as Busy while actively assigned to this delivery
     await mongodb.db.users.update_one(
@@ -1314,6 +1372,12 @@ async def cancel_volunteer_assignment(
 
     if assigned_uid:
         await _sync_volunteer_availability_on_finish(assigned_uid, now_utc)
+    await _sync_linked_emergency_on_donation_change(
+        result,
+        "VOLUNTEER_REQUESTED",
+        now_utc,
+        step_label=f"Volunteer Released Pickup ({reason or 'Reassigned to pool'})",
+    )
 
     await log_audit(
         "Donation",
@@ -1478,6 +1542,14 @@ async def update_tracking_status(
 
     actor_uid = str(current_user.get("firebase_uid") or current_user.get("id") or "system")
     await log_audit("Donation", don_id_str, f"STATUS_{target_status}", actor_uid, old_status=cur_status, new_status=target_status)
+    await _sync_linked_emergency_on_donation_change(
+        result or doc,
+        target_status,
+        now_utc,
+        volunteer_uid=(result or doc).get("assigned_volunteer_uid"),
+        volunteer_name=(result or doc).get("volunteer_name"),
+        volunteer_phone=(result or doc).get("volunteer_phone"),
+    )
 
     if target_status in {"DELIVERED", "COMPLETED", "CANCELLED"} and doc.get("assigned_volunteer_uid"):
         await _sync_volunteer_availability_on_finish(str(doc["assigned_volunteer_uid"]), now_utc)

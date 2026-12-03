@@ -116,19 +116,46 @@ class EmergencyService:
                     detail="Duplicate request limit reached: You have already submitted 3 back-to-back emergency requests from this location. Please wait for incoming relief dispatch."
                 )
 
-        priority_data = EmergencyService._calculate_priority(data.urgency, data.number_of_people, data.deadline)
+        priority_data = EmergencyService._calculate_priority(data.urgency, (data.number_of_people or data.people_affected or 0), data.deadline)
 
         emergency_dict = data.model_dump()
+        num_people = (
+            int(data.number_of_people)
+            if (data.number_of_people is not None and int(data.number_of_people) > 0)
+            else int(data.people_affected or 0)
+        )
+        req_name = (
+            (data.organization_name or "").strip()
+            or (data.requester_name or "").strip()
+            or (data.created_by or "").strip()
+            or "Verified Relief Hub"
+        )
+        emergency_dict["number_of_people"] = num_people
+        emergency_dict["people_affected"] = num_people
+        emergency_dict["requester_name"] = req_name
+        emergency_dict["organization_name"] = req_name
         client_req_id = data.request_id or emergency_dict.get("request_id")
         req_id = client_req_id if client_req_id else f"em_{uuid.uuid4().hex[:8]}"
         emergency_dict["request_id"] = req_id
         emergency_dict["priority_score"] = priority_data["score"]
         emergency_dict["priority_explanation"] = priority_data["explanation"]
         emergency_dict["status"] = getattr(data, "status", None) or EmergencyStatus.OPEN.value
+        emergency_dict["delivery_status"] = "OPEN"
         emergency_dict["confirmation_status"] = getattr(data, "confirmation_status", None) or "confirmed"
         emergency_dict["fulfilled_quantity"] = data.quantity if emergency_dict["status"] in ["FULFILLED", "ASSIGNED"] else 0
-        emergency_dict["created_at"] = datetime.now(timezone.utc)
+        emergency_dict["created_at"] = now
+        emergency_dict["updated_at"] = now
         emergency_dict["assignment_history"] = []
+        emergency_dict["delivery_timeline"] = [
+            {
+                "step": "SOS_CREATED",
+                "label": "Emergency SOS Broadcasted",
+                "actor": req_name,
+                "details": f"{data.quantity} {data.food_type} for {num_people} people at {data.location}",
+                "timestamp": now.isoformat(),
+                "status": "DONE",
+            }
+        ]
 
         await mongodb.db.emergencies.insert_one(emergency_dict.copy())
         try:
@@ -196,6 +223,88 @@ class EmergencyService:
         return EmergencyRequestResponse(**emergency_dict)
 
     @staticmethod
+    async def _enrich_emergency_records(docs: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        if not docs:
+            return docs
+        req_ids = [str(d.get("request_id") or d.get("id") or "") for d in docs if (d.get("request_id") or d.get("id"))]
+        don_by_emg: Dict[str, Dict[str, Any]] = {}
+        if req_ids and mongodb.db is not None:
+            cursor = mongodb.db.donations.find(
+                {"$or": [{"emergency_id": {"$in": req_ids}}, {"food_order_id": {"$in": [d.get("linked_donation_id") for d in docs if d.get("linked_donation_id")]}}]}
+            ).sort("updated_at", -1)
+            async for dn in cursor:
+                eid = str(dn.get("emergency_id") or "").strip()
+                if eid and eid not in don_by_emg:
+                    don_by_emg[eid] = dn
+                oid = str(dn.get("food_order_id") or dn.get("donation_id") or "").strip()
+                if oid and oid not in don_by_emg:
+                    don_by_emg[oid] = dn
+
+        for e in docs:
+            num_people = e.get("number_of_people")
+            if num_people is None or (isinstance(num_people, (int, float)) and num_people <= 0 and e.get("people_affected")):
+                num_people = e.get("people_affected")
+            try:
+                num_people_int = max(0, int(num_people or 0))
+            except Exception:
+                num_people_int = 0
+            e["number_of_people"] = num_people_int
+            e["people_affected"] = num_people_int
+            org = str(e.get("organization_name") or e.get("requester_name") or e.get("created_by") or "Verified Relief Hub").strip()
+            e["organization_name"] = org
+            e["requester_name"] = org
+            e.setdefault("priority_explanation", "Calculated Priority")
+            e.setdefault("assignment_history", [])
+
+            rid = str(e.get("request_id") or e.get("id") or "").strip()
+            lid = str(e.get("linked_donation_id") or "").strip()
+            linked = don_by_emg.get(rid) or (don_by_emg.get(lid) if lid else None)
+            if linked:
+                e["linked_donation_id"] = str(linked.get("food_order_id") or linked.get("donation_id") or linked.get("_id") or lid)
+                e["delivery_status"] = str(linked.get("status") or e.get("delivery_status") or "VOLUNTEER_REQUESTED").upper()
+                if not e.get("assigned_donor_name") and linked.get("donor_name"):
+                    e["assigned_donor_name"] = linked.get("donor_name")
+                if not e.get("assigned_donor_id") and linked.get("donor_id"):
+                    e["assigned_donor_id"] = linked.get("donor_id")
+                if not e.get("assigned_donor_phone") and linked.get("donor_phone"):
+                    e["assigned_donor_phone"] = linked.get("donor_phone")
+                if linked.get("volunteer_name") or linked.get("assigned_volunteer_id"):
+                    e["assigned_volunteer_name"] = linked.get("volunteer_name") or linked.get("assigned_volunteer_id")
+                if linked.get("assigned_volunteer_uid") or linked.get("assigned_volunteer_id"):
+                    e["assigned_volunteer_id"] = linked.get("assigned_volunteer_uid") or linked.get("assigned_volunteer_id")
+                if linked.get("volunteer_phone"):
+                    e["assigned_volunteer_phone"] = linked.get("volunteer_phone")
+                if not e.get("handover_otp") and (linked.get("handover_otp") or linked.get("pickup_otp")):
+                    e["handover_otp"] = linked.get("handover_otp") or linked.get("pickup_otp")
+
+            if not e.get("delivery_timeline"):
+                tl = [{
+                    "step": "SOS_CREATED",
+                    "label": "Emergency SOS Broadcasted",
+                    "actor": org,
+                    "timestamp": e["created_at"].isoformat() if hasattr(e.get("created_at"), "isoformat") else str(e.get("created_at") or ""),
+                    "status": "DONE",
+                }]
+                if e.get("assigned_donor_name") or e.get("assigned_donor_id"):
+                    tl.append({
+                        "step": "DONOR_ACCEPTED",
+                        "label": "Donor Accepted & Food Ready",
+                        "actor": str(e.get("assigned_donor_name") or e.get("assigned_donor_id")),
+                        "timestamp": str(linked.get("created_at") if linked else (e.get("updated_at") or "")),
+                        "status": "DONE",
+                    })
+                if e.get("assigned_volunteer_name") or e.get("assigned_volunteer_id"):
+                    tl.append({
+                        "step": "VOLUNTEER_ASSIGNED",
+                        "label": f"Volunteer Dispatched ({e.get('delivery_status') or 'ASSIGNED'})",
+                        "actor": str(e.get("assigned_volunteer_name") or e.get("assigned_volunteer_id")),
+                        "timestamp": str(linked.get("updated_at") if linked else ""),
+                        "status": "DONE",
+                    })
+                e["delivery_timeline"] = tl
+        return docs
+
+    @staticmethod
     async def get_active_emergencies(include_closed: bool = True) -> List[Dict[str, Any]]:
         if include_closed:
             query: Dict[str, Any] = {"status": {"$nin": ["CANCELLED", "DELETED", "REJECTED"]}}
@@ -232,8 +341,6 @@ class EmergencyService:
                 seen_ids.add(req_id)
                 e["_id"] = str(e["_id"])
                 e["request_id"] = req_id
-                e.setdefault("priority_explanation", "Calculated Priority")
-                e.setdefault("assignment_history", [])
                 merged.append(e)
 
         cursor2 = mongodb.db.emergency_requests.find(query).sort("created_at", -1)
@@ -243,10 +350,9 @@ class EmergencyService:
                 seen_ids.add(req_id)
                 e["_id"] = str(e["_id"])
                 e["request_id"] = req_id
-                e.setdefault("priority_explanation", "Calculated Priority")
-                e.setdefault("assignment_history", [])
                 merged.append(e)
 
+        merged = await EmergencyService._enrich_emergency_records(merged)
         merged.sort(key=lambda x: (x.get("created_at") or datetime.min), reverse=True)
         return merged
 
@@ -263,8 +369,8 @@ class EmergencyService:
         if e:
             e["_id"] = str(e["_id"])
             e.setdefault("request_id", request_id)
-            e.setdefault("assignment_history", [])
-            return EmergencyRequestResponse(**e)
+            enriched = await EmergencyService._enrich_emergency_records([e])
+            return EmergencyRequestResponse(**enriched[0])
         return None
 
     @staticmethod
@@ -307,24 +413,71 @@ class EmergencyService:
             )
 
         now = datetime.now(timezone.utc)
-        otp = handover_otp or doc.get("handover_otp") or "7392"
-        meals = contributed_meals or doc.get("quantity") or 100
+        canonical_req_id = str(doc.get("request_id") or request_id).strip()
+        meals = int(contributed_meals or doc.get("quantity") or 0)
+
+        # Look up real Donor and Requester NGO profiles from MongoDB Atlas
+        donor_user = await mongodb.db.users.find_one({
+            "$or": [{"firebase_uid": donor_id}, {"id": donor_id}, {"email": donor_id}, {"name": donor_name}]
+        })
+        resolved_donor_id = str((donor_user or {}).get("firebase_uid") or (donor_user or {}).get("id") or donor_id)
+        resolved_donor_name = str((donor_user or {}).get("name") or donor_name or "Verified Donor").strip()
+        resolved_donor_phone = donor_phone or str((donor_user or {}).get("phone") or "").strip() or None
+        resolved_donor_loc = str((donor_user or {}).get("location") or doc.get("location") or "Donor Dispatch Point").strip()
+
+        raw_ngo_ref = str(doc.get("ngo_id") or doc.get("requester_id") or doc.get("created_by") or "").strip()
+        ngo_name_hint = str(doc.get("organization_name") or doc.get("requester_name") or doc.get("created_by") or "Emergency Relief Hub").strip()
+        ngo_user = await mongodb.db.users.find_one({
+            "$or": [
+                {"firebase_uid": raw_ngo_ref},
+                {"id": raw_ngo_ref},
+                {"name": ngo_name_hint},
+            ]
+        }) if (raw_ngo_ref or ngo_name_hint) else None
+        resolved_ngo_id = str((ngo_user or {}).get("firebase_uid") or (ngo_user or {}).get("id") or raw_ngo_ref or ngo_name_hint)
+        resolved_ngo_name = str((ngo_user or {}).get("name") or ngo_name_hint).strip()
+        resolved_ngo_phone = str((ngo_user or {}).get("phone") or doc.get("requester_phone") or "").strip()
+
+        from app.services.donation_service import _generate_unique_order_and_otp, _resolve_address_coordinates
+        existing_don = await mongodb.db.donations.find_one({
+            "emergency_id": canonical_req_id,
+            "donor_id": resolved_donor_id,
+            "status": {"$nin": ["CANCELLED", "REJECTED", "EXPIRED"]},
+        })
+        if existing_don:
+            food_order_id = str(existing_don.get("food_order_id") or existing_don.get("donation_id") or existing_don["_id"])
+            otp = str(existing_don.get("handover_otp") or handover_otp or "7392")
+        else:
+            food_order_id, gen_otp = await _generate_unique_order_and_otp({"is_emergency": True, "food_type": doc.get("food_type")})
+            otp = handover_otp or doc.get("handover_otp") or gen_otp
 
         history_entry = {
             "action": "ASSIGNED",
-            "donor_id": donor_id,
-            "donor_name": donor_name,
+            "donor_id": resolved_donor_id,
+            "donor_name": resolved_donor_name,
+            "donor_phone": resolved_donor_phone or "",
             "timestamp": now.isoformat(),
-            "meals": meals
+            "meals": meals,
+            "linked_donation_id": food_order_id,
+        }
+        timeline_entry = {
+            "step": "DONOR_ACCEPTED",
+            "label": "Donor Accepted & Food Ready for Pickup",
+            "actor": resolved_donor_name,
+            "details": f"{meals} meals committed (Order #{food_order_id})",
+            "timestamp": now.isoformat(),
+            "status": "DONE",
         }
 
         update_payload = {
             "status": "ASSIGNED",
-            "assigned_donor_id": donor_id,
-            "assigned_donor_name": donor_name,
-            "assigned_donor_phone": donor_phone,
+            "delivery_status": "VOLUNTEER_REQUESTED",
+            "assigned_donor_id": resolved_donor_id,
+            "assigned_donor_name": resolved_donor_name,
+            "assigned_donor_phone": resolved_donor_phone,
             "fulfilled_quantity": meals,
             "handover_otp": otp,
+            "linked_donation_id": food_order_id,
             "updated_at": now
         }
         if assigned_volunteer_id:
@@ -335,7 +488,10 @@ class EmergencyService:
             query_filter,
             {
                 "$set": update_payload,
-                "$push": {"assignment_history": history_entry}
+                "$push": {
+                    "assignment_history": history_entry,
+                    "delivery_timeline": timeline_entry,
+                }
             },
             return_document=True
         )
@@ -349,14 +505,83 @@ class EmergencyService:
             query_filter["$and"][0],
             {
                 "$set": update_payload,
-                "$push": {"assignment_history": history_entry}
+                "$push": {
+                    "assignment_history": history_entry,
+                    "delivery_timeline": timeline_entry,
+                }
             }
         )
 
-        await log_audit("Emergency", request_id, f"Pledged by Donor {donor_name}", donor_id, current_status, "ASSIGNED")
-        
+        # Create trackable Donation record in MongoDB so Donor Active, Receiver Pipeline/Requests, Volunteer Available, and Admin stay 100% synced
+        if not existing_don:
+            lat, lng = _resolve_address_coordinates(resolved_donor_loc, doc.get("latitude"), doc.get("longitude"))
+            food_title = str(doc.get("food_type") or "Cooked Meals").strip()
+            don_doc = {
+                "food_name": f"Emergency SOS: {food_title}",
+                "food_type": food_title,
+                "category": "Emergency Relief",
+                "veg_nonveg": "Vegetarian",
+                "quantity": float(meals if meals > 0 else 1),
+                "unit": str(doc.get("quantity_unit") or "Meals"),
+                "number_of_meals": int(meals if meals > 0 else 1),
+                "pickup_location": resolved_donor_loc,
+                "delivery_location": str(doc.get("location") or resolved_ngo_name),
+                "latitude": lat,
+                "longitude": lng,
+                "storage_condition": "Hot / Sealed",
+                "packaging_type": "Emergency Relief Crates",
+                "description": f"Emergency SOS Relief dispatch for {resolved_ngo_name} ({canonical_req_id}).",
+                "is_emergency": True,
+                "emergency_id": canonical_req_id,
+                "idempotency_key": f"sos_{canonical_req_id}_{resolved_donor_id}",
+                "donor_id": resolved_donor_id,
+                "donor_uid": resolved_donor_id,
+                "donor_name": resolved_donor_name,
+                "donor_phone": resolved_donor_phone or "",
+                "accepted_by": resolved_ngo_id,
+                "accepted_by_ngo_id": resolved_ngo_id,
+                "ngo_id": resolved_ngo_id,
+                "matched_receiver": resolved_ngo_id,
+                "accepted_by_name": resolved_ngo_name,
+                "receiver_phone": resolved_ngo_phone,
+                "food_order_id": food_order_id,
+                "donation_id": food_order_id,
+                "pickup_otp": otp,
+                "delivery_otp": otp,
+                "handover_otp": otp,
+                "otp_verified": False,
+                "failed_otp_attempts": 0,
+                "status": "VOLUNTEER_REQUESTED",
+                "created_at": now,
+                "updated_at": now,
+            }
+            await mongodb.db.donations.insert_one(don_doc)
+
+        await log_audit("Emergency", canonical_req_id, f"Pledged by Donor {resolved_donor_name}", resolved_donor_id, current_status, "ASSIGNED")
+
+        # Notify Receiver, Volunteers, Donor, and Admin
+        try:
+            for n_uid, n_role, n_title, n_msg, n_type in [
+                (resolved_ngo_id, "receiver", f"🚨 SOS Accepted by {resolved_donor_name}!", f"{resolved_donor_name} committed {meals} {doc.get('food_type', 'meals')} for {canonical_req_id} (Order #{food_order_id}, OTP: {otp}). Looking for volunteer pickup.", "EMERGENCY_ACCEPTED"),
+                ("volunteer", "volunteer", f"🚨 Urgent Emergency Pickup (#{food_order_id})", f"Emergency SOS {meals} {doc.get('food_type', 'meals')} accepted by {resolved_donor_name} for {resolved_ngo_name} at {doc.get('location')}. Tap to deliver!", "MISSION_ASSIGNED"),
+                (resolved_donor_id, "donor", f"SOS Dispatch Confirmed (#{food_order_id})", f"Thank you! Your {meals} meals commitment for {resolved_ngo_name} is now in Active Pickups (OTP: {otp}).", "DONATION_CREATED"),
+                ("admin_broadcast", "admin", f"SOS Pledge Confirmed ({canonical_req_id})", f"{resolved_donor_name} accepted {meals} meals for {resolved_ngo_name} (#{food_order_id}).", "EMERGENCY_ACCEPTED"),
+            ]:
+                if n_uid:
+                    await create_notification(NotificationCreate(
+                        user_id=n_uid,
+                        target_role=n_role,
+                        title=n_title,
+                        message=n_msg,
+                        type=n_type,
+                        related_entity_id=canonical_req_id,
+                    ))
+        except Exception:
+            pass
+
         updated["_id"] = str(updated["_id"])
-        return EmergencyRequestResponse(**updated)
+        enriched = await EmergencyService._enrich_emergency_records([updated])
+        return EmergencyRequestResponse(**enriched[0])
 
     @staticmethod
     async def cancel_pledge(
@@ -394,9 +619,14 @@ class EmergencyService:
 
         update_payload = {
             "status": "OPEN",
+            "delivery_status": "OPEN",
+            "linked_donation_id": None,
             "assigned_donor_id": None,
             "assigned_donor_name": None,
             "assigned_donor_phone": None,
+            "assigned_volunteer_id": None,
+            "assigned_volunteer_name": None,
+            "assigned_volunteer_phone": None,
             "cancellation_reason": reason,
             "fulfilled_quantity": 0,
             "updated_at": now
@@ -406,7 +636,17 @@ class EmergencyService:
             target_q,
             {
                 "$set": update_payload,
-                "$push": {"assignment_history": history_entry}
+                "$push": {
+                    "assignment_history": history_entry,
+                    "delivery_timeline": {
+                        "step": "DONOR_CANCELLED",
+                        "label": "Donor Cancelled Pledge (Re-opened)",
+                        "actor": donor_id,
+                        "details": reason,
+                        "timestamp": now.isoformat(),
+                        "status": "CANCELLED",
+                    },
+                },
             },
             return_document=True
         )
@@ -414,9 +654,27 @@ class EmergencyService:
             target_q,
             {
                 "$set": update_payload,
-                "$push": {"assignment_history": history_entry}
+                "$push": {
+                    "assignment_history": history_entry,
+                    "delivery_timeline": {
+                        "step": "DONOR_CANCELLED",
+                        "label": "Donor Cancelled Pledge (Re-opened)",
+                        "actor": donor_id,
+                        "details": reason,
+                        "timestamp": now.isoformat(),
+                        "status": "CANCELLED",
+                    },
+                },
             }
         )
+        try:
+            canonical_req_id = str(doc.get("request_id") or request_id)
+            await mongodb.db.donations.update_many(
+                {"emergency_id": canonical_req_id, "status": {"$in": ["VOLUNTEER_REQUESTED", "AWAITING_VOLUNTEER", "MATCHED", "ACCEPTED", "AVAILABLE"]}},
+                {"$set": {"status": "CANCELLED", "updated_at": now}},
+            )
+        except Exception:
+            pass
 
         await log_audit("Emergency", request_id, f"Cancelled by Donor: {reason}", donor_id, "ASSIGNED", "OPEN")
 
@@ -435,7 +693,8 @@ class EmergencyService:
             pass
 
         updated["_id"] = str(updated["_id"])
-        return EmergencyRequestResponse(**updated)
+        enriched = await EmergencyService._enrich_emergency_records([updated])
+        return EmergencyRequestResponse(**enriched[0])
 
     @staticmethod
     async def update_emergency(request_id: str, update_data: EmergencyRequestUpdate) -> Optional[EmergencyRequestResponse]:
@@ -466,8 +725,8 @@ class EmergencyService:
         updated_e = await mongodb.db.emergencies.find_one(query) or await mongodb.db.emergency_requests.find_one(query)
         if updated_e:
             updated_e["_id"] = str(updated_e["_id"])
-            updated_e.setdefault("assignment_history", [])
-            return EmergencyRequestResponse(**updated_e)
+            enriched = await EmergencyService._enrich_emergency_records([updated_e])
+            return EmergencyRequestResponse(**enriched[0])
         return None
 
     @staticmethod

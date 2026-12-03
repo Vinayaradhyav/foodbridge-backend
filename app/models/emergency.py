@@ -46,7 +46,10 @@ class EmergencyRequestCreate(BaseModel):
     food_category: Optional[str] = "Cooked Meals"
     quantity: int = Field(..., description="Total quantity needed")
     quantity_unit: Optional[str] = "meals"
-    number_of_people: int = Field(..., description="Estimated number of affected people")
+    number_of_people: Optional[int] = Field(0, description="Estimated number of affected people")
+    people_affected: Optional[int] = None
+    requester_name: Optional[str] = None
+    organization_name: Optional[str] = None
     location: str = Field(..., description="Text description of the location")
     latitude: float
     longitude: float
@@ -105,11 +108,15 @@ class EmergencyRequestUpdate(BaseModel):
 class EmergencyRequestResponse(EmergencyRequestCreate):
     request_id: Optional[str] = None
     status: Optional[str] = EmergencyStatus.OPEN.value
+    delivery_status: Optional[str] = None
+    linked_donation_id: Optional[str] = None
     priority_score: float = 0.0
     priority_explanation: Optional[str] = None
     fulfilled_quantity: int = 0
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+    updated_at: Optional[datetime] = None
     cancellation_reason: Optional[str] = None
     assignment_history: Optional[List[Dict[str, Any]]] = []
+    delivery_timeline: Optional[List[Dict[str, Any]]] = []
 
     model_config = {"populate_by_name": True}
