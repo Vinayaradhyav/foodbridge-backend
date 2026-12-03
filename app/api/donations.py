@@ -503,6 +503,126 @@ async def delete_donation(
     current_user: dict = Depends(require_role(["donor", "admin", "receiver", "volunteer"]))
 ):
     """Delete a donation record permanently."""
+    await donation_service.delete_donation(donation_id=donation_id, current_user=current_user)
+
+
+# ==================== SMART 15-MIN VOLUNTEER ASSIGNMENT & FALLBACK ====================
+from pydantic import BaseModel as _PydanticBaseModel
+
+class _VolunteerRejectPayload(_PydanticBaseModel):
+    reason: str = "Unavailable"
+
+class _AlternativeDeliveryPayload(_PydanticBaseModel):
+    alternative_type: str
+    notes: str = ""
+
+class _AlternativeApprovePayload(_PydanticBaseModel):
+    approved: bool = True
+    assigned_partner: Optional[str] = None
+
+@router.post("/{donation_id}/volunteer-accept")
+async def smart_volunteer_accept(
+    donation_id: str,
+    current_user: dict = Depends(require_role(["volunteer", "admin"]))
+):
+    """Atomically reserve a delivery assignment for this volunteer (prevents double acceptance)."""
+    from app.services.smart_assignment_service import SmartAssignmentService
+    vid = current_user.get("firebase_uid") or current_user.get("user_id") or ""
+    vname = current_user.get("name") or current_user.get("full_name") or "Verified Volunteer"
+    return await SmartAssignmentService.accept_assignment(donation_id, vid, vname)
+
+@router.post("/{donation_id}/volunteer-reject")
+async def smart_volunteer_reject(
+    donation_id: str,
+    payload: _VolunteerRejectPayload,
+    current_user: dict = Depends(require_role(["volunteer", "admin"]))
+):
+    """Record volunteer rejection and trigger automatic reassignment."""
+    from app.services.smart_assignment_service import SmartAssignmentService
+    vid = current_user.get("firebase_uid") or current_user.get("user_id") or ""
+    return await SmartAssignmentService.reject_assignment(donation_id, vid, payload.reason)
+
+@router.get("/{donation_id}/tracking")
+async def get_smart_delivery_tracking(
+    donation_id: str,
+    current_user: dict = Depends(require_role(["donor", "receiver", "ngo", "food_receiver", "volunteer", "admin"]))
+):
+    """Return live 15-min assignment stage, waiting duration, remaining time, and alternative options."""
+    from datetime import datetime, timezone
+    from app.core.database import mongodb
+    from app.services.smart_assignment_service import _donation_filter, _parse_dt, SmartAssignmentService
+    doc = await mongodb.db.donations.find_one(_donation_filter(donation_id))
+    if not doc:
+        raise HTTPException(status_code=404, detail="Donation not found")
+    now = datetime.now(timezone.utc)
+    created_at = _parse_dt(doc.get("assignment_created_at")) or _parse_dt(doc.get("updated_at")) or now
+    deadline = _parse_dt(doc.get("response_deadline"))
+    waiting_sec = max(0, int((now - created_at).total_seconds()))
+    remaining_sec = max(0, int((deadline - now).total_seconds())) if deadline else 0
+    cfg = await SmartAssignmentService.get_config()
+    return {
+        "donation_id": str(doc.get("donation_id") or doc.get("_id")),
+        "status": doc.get("status"),
+        "assignment_status": doc.get("assignment_status", "SEARCHING_STAGE_1"),
+        "assignment_stage": doc.get("assignment_stage", 1),
+        "waiting_seconds": waiting_sec,
+        "remaining_seconds": remaining_sec,
+        "timeout_minutes": cfg["timeout_minutes"],
+        "assigned_volunteer_id": doc.get("assigned_volunteer_id"),
+        "assigned_volunteer_name": doc.get("assigned_volunteer_name"),
+        "alternative_delivery_type": doc.get("alternative_delivery_type"),
+        "alternative_delivery_status": doc.get("alternative_delivery_status"),
+        "assignment_history": doc.get("assignment_history", []),
+    }
+
+@router.post("/{donation_id}/alternative-delivery")
+async def request_alternative_delivery(
+    donation_id: str,
+    payload: _AlternativeDeliveryPayload,
+    current_user: dict = Depends(require_role(["receiver", "ngo", "food_receiver", "admin", "donor"]))
+):
+    """Request Option A (RECEIVER_PICKUP), B (ADMIN_ASSISTED), C (CONTINUE_SEARCH), or D (AUTHORIZED_ORG_PICKUP)."""
+    from app.services.smart_assignment_service import SmartAssignmentService
+    uid = current_user.get("firebase_uid") or current_user.get("user_id") or ""
+    role = current_user.get("role") or "receiver"
+    return await SmartAssignmentService.request_alternative_delivery(
+        donation_id, payload.alternative_type, uid, role, payload.notes
+    )
+
+@router.post("/{donation_id}/alternative-delivery/approve")
+async def approve_alternative_delivery(
+    donation_id: str,
+    payload: _AlternativeApprovePayload,
+    current_user: dict = Depends(require_role(["donor", "admin"]))
+):
+    """Donor approves RECEIVER_PICKUP or Admin assigns alternative verified partner."""
+    from app.services.smart_assignment_service import SmartAssignmentService
+    uid = current_user.get("firebase_uid") or current_user.get("user_id") or ""
+    return await SmartAssignmentService.approve_alternative_delivery(
+        donation_id, uid, payload.approved, payload.assigned_partner
+    )
+
+@router.get("/admin/coordination")
+async def admin_delivery_coordination(
+    current_user: dict = Depends(require_role(["admin"]))
+):
+    """Admin delivery coordination metrics: >5m, >10m, >15m escalated, rejected, expired, alternatives."""
+    from app.core.database import mongodb
+    cursor = mongodb.db.donations.find(
+        {"assignment_status": {"$exists": True}}
+    ).sort("updated_at", -1).limit(100)
+    docs = await cursor.to_list(length=100)
+    for d in docs:
+        d["_id"] = str(d["_id"])
+    return {
+        "total_tracked": len(docs),
+        "stage_1_0_5m": [d for d in docs if d.get("assignment_stage") == 1],
+        "stage_2_5_10m": [d for d in docs if d.get("assignment_stage") == 2],
+        "stage_3_10_15m": [d for d in docs if d.get("assignment_stage") == 3],
+        "escalated_15m": [d for d in docs if d.get("assignment_status") in ("NEEDS_ALTERNATIVE", "ESCALATED")],
+        "alternatives": [d for d in docs if d.get("alternative_delivery_type")],
+        "expired": [d for d in docs if d.get("status") == "EXPIRED"],
+    }
     await donation_service.delete_donation(
         donation_id=donation_id,
         donor_id=current_user.get("firebase_uid", "admin_super")

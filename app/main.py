@@ -107,15 +107,29 @@ async def _auto_backup_watchdog():
         await asyncio.sleep(interval_hours * 3600.0)
 
 
+async def _volunteer_assignment_watchdog():
+    """Restart-safe background worker for 15-minute volunteer assignment stages & escalation."""
+    from app.services.smart_assignment_service import SmartAssignmentService
+    await asyncio.sleep(5)
+    while True:
+        try:
+            await SmartAssignmentService.process_overdue_assignments()
+        except Exception as exc:
+            logger.warning(f"[SmartAssignmentWatchdog] cycle note: {exc}")
+        await asyncio.sleep(30)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     await connect_to_mongo()
     initialize_firebase()
     watchdog_task = asyncio.create_task(_keep_alive_watchdog())
     backup_task = asyncio.create_task(_auto_backup_watchdog())
+    assignment_task = asyncio.create_task(_volunteer_assignment_watchdog())
     yield
     watchdog_task.cancel()
     backup_task.cancel()
+    assignment_task.cancel()
     await close_mongo_connection()
 
 app = FastAPI(
