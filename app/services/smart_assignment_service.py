@@ -6,8 +6,7 @@ from bson import ObjectId
 from fastapi import HTTPException
 
 from app.database.mongodb import mongodb
-from app.services.notification_service import create_notification
-from app.models.notification import NotificationCreate
+from app.services.notification_service import create_notification, NotificationCreate
 
 
 class NotificationService:
