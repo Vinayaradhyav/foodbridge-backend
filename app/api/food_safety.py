@@ -39,7 +39,10 @@ async def evaluate_shelf_life(request: FoodSafetyRequest):
     Public/Donor AI endpoint to calculate dynamic safe shelf-life window
     based on cooking elapsed time, temperature, humidity, and storage container.
     """
+    import logging as _logging
+    _logging.getLogger("food_bridge.ai.safety").info(f"FOOD_SAFETY_EVALUATE payload={request.dict()}")
     prediction = food_safety_predictor.predict(request.dict())
+    _logging.getLogger("food_bridge.ai.safety").info(f"FOOD_SAFETY_RESULT status={prediction.get('safety_status')} safe_hours={prediction.get('safe_hours_remaining')}")
     return prediction
 
 @router.post("/food-safety/predict", response_model=FoodSafetyResponse)
@@ -48,7 +51,10 @@ async def predict_food_safety(request: FoodSafetyRequest, current_user: dict = D
     Evaluates food safety parameters and returns safe shelf-life window and FSSAI classification.
     Available to all authenticated roles (DONOR, NGO, RELIEF_HUB, VOLUNTEER, ADMIN).
     """
+    import logging as _logging
+    _logging.getLogger("food_bridge.ai.safety").info(f"FOOD_SAFETY_EVALUATE payload={request.dict()}")
     prediction = food_safety_predictor.predict(request.dict())
+    _logging.getLogger("food_bridge.ai.safety").info(f"FOOD_SAFETY_RESULT status={prediction.get('safety_status')} safe_hours={prediction.get('safe_hours_remaining')}")
     return prediction
 
 @router.get("/food-safety/audits")
