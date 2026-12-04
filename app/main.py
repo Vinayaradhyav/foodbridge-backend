@@ -4,6 +4,7 @@ import httpx
 import time
 import uuid
 import logging
+from logging.handlers import RotatingFileHandler
 from collections import defaultdict
 from fastapi import FastAPI, Request, Response, status, Depends
 from fastapi.responses import JSONResponse
@@ -15,8 +16,18 @@ from app.database.mongodb import connect_to_mongo, close_mongo_connection, mongo
 from app.core.firebase_config import initialize_firebase, get_firebase_status
 from app.core.security import get_current_admin_user
 
+LOG_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "logs")
+os.makedirs(LOG_DIR, exist_ok=True)
+LOG_FILE_PATH = os.path.join(LOG_DIR, "foodbridge_server.log")
+
+_log_formatter = logging.Formatter("%(asctime)s | %(levelname)-8s | %(name)s | %(message)s")
+_file_handler = RotatingFileHandler(LOG_FILE_PATH, maxBytes=5 * 1024 * 1024, backupCount=5, encoding="utf-8")
+_file_handler.setFormatter(_log_formatter)
+_stream_handler = logging.StreamHandler()
+_stream_handler.setFormatter(_log_formatter)
+
+logging.basicConfig(level=logging.INFO, handlers=[_file_handler, _stream_handler])
 logger = logging.getLogger("food_bridge")
-logging.basicConfig(level=logging.INFO)
 
 # ==================== RATE LIMITING CONFIGURATION (Item 8) ====================
 RATE_LIMIT_WINDOW = 60  # seconds
