@@ -28,7 +28,7 @@ async def create_donation(
     """Create a new donation. Only donors can create donations."""
     import logging as _logging
     _logging.getLogger("food_bridge.donations").info(
-        f"INCOMING_DONATION donor={current_user.get('firebase_uid')} food={donation.food_name!r} qty={donation.quantity} {donation.quantity_unit} loc={donation.pickup_location!r} has_image={bool(donation.image_url)}"
+        f"INCOMING_DONATION donor={current_user.get('firebase_uid')} food={getattr(donation, 'food_name', '')!r} qty={getattr(donation, 'quantity', 0)} {getattr(donation, 'unit', '')} loc={getattr(donation, 'pickup_location', '')!r} has_image={bool(getattr(donation, 'image_url', None) or getattr(donation, 'image_urls', None))}"
     )
     return await donation_service.create_donation(current_user["firebase_uid"], donation)
 
