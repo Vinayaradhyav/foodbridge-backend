@@ -26,6 +26,10 @@ async def create_donation(
     current_user: dict = Depends(require_role(["donor", "admin"]))
 ):
     """Create a new donation. Only donors can create donations."""
+    import logging as _logging
+    _logging.getLogger("food_bridge.donations").info(
+        f"INCOMING_DONATION donor={current_user.get('firebase_uid')} food={donation.food_name!r} qty={donation.quantity} {donation.quantity_unit} loc={donation.pickup_location!r} has_image={bool(donation.image_url)}"
+    )
     return await donation_service.create_donation(current_user["firebase_uid"], donation)
 
 @router.get("", response_model=List[DonationResponse])
