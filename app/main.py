@@ -26,8 +26,10 @@ _file_handler.setFormatter(_log_formatter)
 _stream_handler = logging.StreamHandler()
 _stream_handler.setFormatter(_log_formatter)
 
-logging.basicConfig(level=logging.INFO, handlers=[_file_handler, _stream_handler])
+logging.basicConfig(level=logging.INFO, handlers=[_file_handler, _stream_handler], force=True)
 logger = logging.getLogger("food_bridge")
+logging.getLogger("uvicorn.access").addHandler(_file_handler)
+logging.getLogger("uvicorn.error").addHandler(_file_handler)
 
 # ==================== RATE LIMITING CONFIGURATION (Item 8) ====================
 RATE_LIMIT_WINDOW = 60  # seconds
