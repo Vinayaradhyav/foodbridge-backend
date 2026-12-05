@@ -27,10 +27,14 @@ async def create_donation(
 ):
     """Create a new donation. Only donors can create donations."""
     import logging as _logging
-    _logging.getLogger("food_bridge.donations").info(
-        f"INCOMING_DONATION donor={current_user.get('firebase_uid')} food={getattr(donation, 'food_name', '')!r} qty={getattr(donation, 'quantity', 0)} {getattr(donation, 'unit', '')} loc={getattr(donation, 'pickup_location', '')!r} has_image={bool(getattr(donation, 'image_url', None) or getattr(donation, 'image_urls', None))}"
-    )
-    return await donation_service.create_donation(current_user["firebase_uid"], donation)
+    _don_msg = f"[RENDER_LOG] INCOMING_DONATION donor={current_user.get('firebase_uid')} food={getattr(donation, 'food_name', '')!r} qty={getattr(donation, 'quantity', 0)} {getattr(donation, 'unit', '')} loc={getattr(donation, 'pickup_location', '')!r} has_image={bool(getattr(donation, 'image_url', None) or getattr(donation, 'image_urls', None))}"
+    print(_don_msg, flush=True)
+    _logging.getLogger("food_bridge.donations").info(_don_msg)
+    created = await donation_service.create_donation(current_user["firebase_uid"], donation)
+    _link_msg = f"[RENDER_LOG] DONATION_STORED id={getattr(created, 'donation_id', '')} image_url={getattr(created, 'image_url', '')!r}"
+    print(_link_msg, flush=True)
+    _logging.getLogger("food_bridge.donations").info(_link_msg)
+    return created
 
 @router.get("", response_model=List[DonationResponse])
 async def get_all_donations(

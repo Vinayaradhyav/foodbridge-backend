@@ -88,15 +88,18 @@ async def classify_and_inspect_food_image(request: FoodImageRequest):
     """
     import logging as _logging
     _ai_log = _logging.getLogger("food_bridge.ai.image")
-    _ai_log.info(f"FOOD_IMAGE_CLASSIFY declared_type={request.declared_food_type!r} qty={request.declared_quantity} img_len={len(request.image_base64 or '')}")
+    _img_preview = (request.image_base64 or "")[:60]
+    _msg_in = f"[RENDER_LOG] FOOD_IMAGE_INCOMING declared_type={request.declared_food_type!r} qty={request.declared_quantity} img_len={len(request.image_base64 or '')} preview={_img_preview!r}"
+    print(_msg_in, flush=True)
+    _ai_log.info(_msg_in)
     prediction = food_image_predictor.predict(
         base64_image=request.image_base64,
         declared_food_type=request.declared_food_type or "",
         declared_quantity=request.declared_quantity or 0
     )
-    _ai_log.info(
-        f"FOOD_IMAGE_RESULT category={prediction.get('predicted_category')!r} item={prediction.get('food_item_name')!r} freshness={prediction.get('freshness_status')} safe={prediction.get('is_safe_for_redistribution')} conf={prediction.get('confidence_score')}"
-    )
+    _msg_out = f"[RENDER_LOG] FOOD_IMAGE_RESULT category={prediction.get('predicted_category')!r} item={prediction.get('food_item_name')!r} freshness={prediction.get('freshness_status')} safe={prediction.get('is_safe_for_redistribution')} conf={prediction.get('confidence_score')}"
+    print(_msg_out, flush=True)
+    _ai_log.info(_msg_out)
     
     if "error" in prediction and not prediction.get("predicted_category"):
         raise HTTPException(status_code=500, detail=prediction["error"])
