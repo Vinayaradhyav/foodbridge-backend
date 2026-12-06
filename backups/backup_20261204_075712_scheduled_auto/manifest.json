@@ -1,0 +1,398 @@
+{
+  "backup_id": "backup_20261204_075712_scheduled_auto",
+  "created_at": "2026-12-04T07:57:14.333148+00:00",
+  "database_name": "food-bridge_db",
+  "mongo_source": "foodbridge.j5rlp4v.mongodb.net/?retryWrites=true&w=majority",
+  "compression": "gzip",
+  "encryption": "fernet",
+  "collections": {
+    "test_collection": {
+      "count": 0,
+      "file": "test_collection.json.gz.enc",
+      "checksum_sha256": "32878a6475ec2401b0e269ab793a747700a4cd94bb91f57ad01482da36610ebf",
+      "size_bytes": 120,
+      "indexes": {}
+    },
+    "password_resets": {
+      "count": 5,
+      "file": "password_resets.json.gz.enc",
+      "checksum_sha256": "a4856bbd0d6ab65adc4305f915632b5d18402124e64cd6805e6e4fd438e7f0a9",
+      "size_bytes": 612,
+      "indexes": {}
+    },
+    "complaints": {
+      "count": 4,
+      "file": "complaints.json.gz.enc",
+      "checksum_sha256": "87a412421b9adfbe4017dcbbdfa9582009e970dcd941ef28a4d04306e53873c9",
+      "size_bytes": 1572,
+      "indexes": {}
+    },
+    "conversations": {
+      "count": 31,
+      "file": "conversations.json.gz.enc",
+      "checksum_sha256": "55848e72057f615d4cbd57436ec654fd91f4c9d559e11e34fde468464ddb128a",
+      "size_bytes": 3532,
+      "indexes": {}
+    },
+    "donations": {
+      "count": 19,
+      "file": "donations.json.gz.enc",
+      "checksum_sha256": "25abed9da95fed7ed565ba7154261028bb7c3230aa7733b81f6a31ce921b8a9c",
+      "size_bytes": 16248,
+      "indexes": {
+        "status_1_created_at_-1": {
+          "v": 2,
+          "key": [
+            [
+              "status",
+              1
+            ],
+            [
+              "created_at",
+              -1
+            ]
+          ],
+          "background": true
+        },
+        "donor_id_1_created_at_-1": {
+          "v": 2,
+          "key": [
+            [
+              "donor_id",
+              1
+            ],
+            [
+              "created_at",
+              -1
+            ]
+          ],
+          "background": true
+        },
+        "accepted_by_1": {
+          "v": 2,
+          "key": [
+            [
+              "accepted_by",
+              1
+            ]
+          ],
+          "background": true
+        },
+        "food_order_id_1": {
+          "v": 2,
+          "key": [
+            [
+              "food_order_id",
+              1
+            ]
+          ],
+          "background": true
+        },
+        "idempotency_key_1": {
+          "v": 2,
+          "key": [
+            [
+              "idempotency_key",
+              1
+            ]
+          ],
+          "background": true
+        }
+      }
+    },
+    "profile_media": {
+      "count": 1,
+      "file": "profile_media.json.gz.enc",
+      "checksum_sha256": "7db7c26f8a6cb52cc6716272ecade469a08775e422f937f418eae6a73dfe8c6c",
+      "size_bytes": 188152,
+      "indexes": {}
+    },
+    "normal_requests": {
+      "count": 2,
+      "file": "normal_requests.json.gz.enc",
+      "checksum_sha256": "4a498c105dd00c269a831176ed8e751d3dad28ae7225535012d4a176bbc8076e",
+      "size_bytes": 696,
+      "indexes": {}
+    },
+    "donations_archived_duplicates": {
+      "count": 0,
+      "file": "donations_archived_duplicates.json.gz.enc",
+      "checksum_sha256": "7f2e93bf8f6c9d1b4f784f637a4391e90ef5956628722f8a1eda9c5f12bee029",
+      "size_bytes": 120,
+      "indexes": {}
+    },
+    "error_logs": {
+      "count": 1352,
+      "file": "error_logs.json.gz.enc",
+      "checksum_sha256": "2cc7dffd58504c5663036fd00a0ce6daea366065983d653a75292cd6f10ff28a",
+      "size_bytes": 48952,
+      "indexes": {}
+    },
+    "donation_media": {
+      "count": 31,
+      "file": "donation_media.json.gz.enc",
+      "checksum_sha256": "b7e0c929945794b0feec62b743b3020ab2ec1f9b6229074b709bdf89793470f3",
+      "size_bytes": 6142712,
+      "indexes": {}
+    },
+    "fraud_assessments": {
+      "count": 72,
+      "file": "fraud_assessments.json.gz.enc",
+      "checksum_sha256": "d1edc6ea6155bdd70ae0e279d81f4803d68f6ea66d3dfd770f9c36aa21b30454",
+      "size_bytes": 3980,
+      "indexes": {}
+    },
+    "emergencies": {
+      "count": 1,
+      "file": "emergencies.json.gz.enc",
+      "checksum_sha256": "b148e65bf81b471946d49a90838729adc915aa835f50c00806bcd323e74189b0",
+      "size_bytes": 1740,
+      "indexes": {
+        "status_1_created_at_-1": {
+          "v": 2,
+          "key": [
+            [
+              "status",
+              1
+            ],
+            [
+              "created_at",
+              -1
+            ]
+          ],
+          "background": true
+        }
+      }
+    },
+    "ngos": {
+      "count": 0,
+      "file": "ngos.json.gz.enc",
+      "checksum_sha256": "18ff0dcd4bcb94f788d15e0c65ed1caaf018491dcd91af5b6f3aefa665ca0509",
+      "size_bytes": 120,
+      "indexes": {}
+    },
+    "notifications": {
+      "count": 346,
+      "file": "notifications.json.gz.enc",
+      "checksum_sha256": "7600098e7bae1793f6e1b63004978b4e64976a5580602778669bd3f9eae8166d",
+      "size_bytes": 23460,
+      "indexes": {}
+    },
+    "reviews": {
+      "count": 4,
+      "file": "reviews.json.gz.enc",
+      "checksum_sha256": "24a4e1c82326d579a303151b0a87cfffa98efb92939845e596b4fcb81f25c23e",
+      "size_bytes": 1164,
+      "indexes": {}
+    },
+    "emergency_voice_drafts": {
+      "count": 22,
+      "file": "emergency_voice_drafts.json.gz.enc",
+      "checksum_sha256": "2eeac26147fdb9036f623d896a1b8de4315ab5c5721969d4391624db5caa124e",
+      "size_bytes": 4684,
+      "indexes": {}
+    },
+    "system_settings": {
+      "count": 1,
+      "file": "system_settings.json.gz.enc",
+      "checksum_sha256": "f6f8d0954753ea46c22bcb80eca40c0ffa03213cd48f763a9eb50674078b7632",
+      "size_bytes": 292,
+      "indexes": {}
+    },
+    "emergency_audio_files": {
+      "count": 16,
+      "file": "emergency_audio_files.json.gz.enc",
+      "checksum_sha256": "57729185b645dbf648b31ba04bf701d4f78b30bdca35b82c272fa2b0b27b3ca6",
+      "size_bytes": 6535308,
+      "indexes": {}
+    },
+    "dismissed_notifications": {
+      "count": 136,
+      "file": "dismissed_notifications.json.gz.enc",
+      "checksum_sha256": "27752a98f8ef928dd68ae27be68ad66e8b846773022d78f3bba5533aac34fe43",
+      "size_bytes": 3276,
+      "indexes": {}
+    },
+    "assignments": {
+      "count": 17,
+      "file": "assignments.json.gz.enc",
+      "checksum_sha256": "9b63560c29a8567525845939065157857eb5f8ea8c6e8238d508faecd8064905",
+      "size_bytes": 2892,
+      "indexes": {
+        "status_1_donation_id_1": {
+          "v": 2,
+          "key": [
+            [
+              "status",
+              1
+            ],
+            [
+              "donation_id",
+              1
+            ]
+          ],
+          "background": true
+        }
+      }
+    },
+    "revoked_tokens": {
+      "count": 49,
+      "file": "revoked_tokens.json.gz.enc",
+      "checksum_sha256": "3d47b73c290833bcc65ef737dc3b810f56106ccf55f5c249c359481ef32a7cfd",
+      "size_bytes": 4068,
+      "indexes": {}
+    },
+    "emergency_requests": {
+      "count": 3,
+      "file": "emergency_requests.json.gz.enc",
+      "checksum_sha256": "bfe041d9a56f245775915888aef0671ba12c6720c8e4fe3992037b8ddf5872a6",
+      "size_bytes": 2444,
+      "indexes": {}
+    },
+    "messages": {
+      "count": 27,
+      "file": "messages.json.gz.enc",
+      "checksum_sha256": "4368f0961b7e9eaea53075dc6da897c0b8abea0acb6287b47ece1b55823c0595",
+      "size_bytes": 2916,
+      "indexes": {
+        "conversation_id_1_created_at_1": {
+          "v": 2,
+          "key": [
+            [
+              "conversation_id",
+              1
+            ],
+            [
+              "created_at",
+              1
+            ]
+          ],
+          "background": true
+        },
+        "donation_id_1_created_at_1": {
+          "v": 2,
+          "key": [
+            [
+              "donation_id",
+              1
+            ],
+            [
+              "created_at",
+              1
+            ]
+          ],
+          "background": true
+        }
+      }
+    },
+    "rejected_donations": {
+      "count": 3,
+      "file": "rejected_donations.json.gz.enc",
+      "checksum_sha256": "dfafb84a43e0068c898355056d29388b22c1c8523377cc6e8fbb14be46e55a07",
+      "size_bytes": 420,
+      "indexes": {}
+    },
+    "anomalies": {
+      "count": 6,
+      "file": "anomalies.json.gz.enc",
+      "checksum_sha256": "f1b62cff20f2ccbf88ce887d138fa9e2d6716a00584e1af4a0d17919183bd3dc",
+      "size_bytes": 1292,
+      "indexes": {}
+    },
+    "audit_logs": {
+      "count": 708,
+      "file": "audit_logs.json.gz.enc",
+      "checksum_sha256": "f889c8ddc89fbec7fb9756d86a63fd34ac4e8997ce281e8090ddf16d19c31868",
+      "size_bytes": 24376,
+      "indexes": {}
+    },
+    "banned_credentials": {
+      "count": 7,
+      "file": "banned_credentials.json.gz.enc",
+      "checksum_sha256": "97939ca6f1561b426a61d115cd1c0b1afdf24e5342095f7e5069c433c6251b7e",
+      "size_bytes": 760,
+      "indexes": {}
+    },
+    "_health_probes": {
+      "count": 2,
+      "file": "_health_probes.json.gz.enc",
+      "checksum_sha256": "fdc05c44c3651b22201b6f3d9330ea5580d319aba4363041361a810faa8618a7",
+      "size_bytes": 356,
+      "indexes": {}
+    },
+    "users": {
+      "count": 23,
+      "file": "users.json.gz.enc",
+      "checksum_sha256": "e21ef1b2dca24d09a8c8454c8a1099cd3e6d304c4002403f0ccf5d8cdc35b788",
+      "size_bytes": 6692,
+      "indexes": {
+        "firebase_uid_1": {
+          "v": 2,
+          "key": [
+            [
+              "firebase_uid",
+              1
+            ]
+          ],
+          "background": true
+        },
+        "email_1": {
+          "v": 2,
+          "key": [
+            [
+              "email",
+              1
+            ]
+          ],
+          "background": true
+        },
+        "phone_1": {
+          "v": 2,
+          "key": [
+            [
+              "phone",
+              1
+            ]
+          ],
+          "background": true
+        },
+        "role_1_status_1": {
+          "v": 2,
+          "key": [
+            [
+              "role",
+              1
+            ],
+            [
+              "status",
+              1
+            ]
+          ],
+          "background": true
+        },
+        "verification_status_1": {
+          "v": 2,
+          "key": [
+            [
+              "verification_status",
+              1
+            ]
+          ],
+          "background": true
+        },
+        "created_at_-1": {
+          "v": 2,
+          "key": [
+            [
+              "created_at",
+              -1
+            ]
+          ],
+          "background": true
+        }
+      }
+    }
+  },
+  "total_documents": 2888,
+  "status": "VERIFIED"
+}

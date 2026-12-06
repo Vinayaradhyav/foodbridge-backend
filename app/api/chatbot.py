@@ -1,13 +1,85 @@
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from pydantic import BaseModel, Field
 from typing import Optional, List, Dict, Any
 from datetime import datetime, timezone, timedelta
+import re
 from app.database.mongodb import mongodb, get_database
 from app.ai.chatbot.multilingual_nlp import multilingual_nlp_engine
+from app.core.security import get_current_admin_user, sanitize_no_sql
 
 router = APIRouter()
 security = HTTPBearer(auto_error=False)
+
+HARMFUL_SECURITY_PATTERNS = [
+    ("CREDENTIAL_THEFT", r"\b(password|passwd|pwd|secret_key|jwt_secret|api[_\s]?key|private[_\s]?key|access[_\s]?token|refresh[_\s]?token|\.env|credentials|otp bypass)\b"),
+    ("CODE_MODIFICATION", r"\b(change (the )?code|modify (the )?code|edit (the )?code|source code|dump code|rewrite backend|inject code|backdoor|reverse shell|eval\(|exec\()\b"),
+    ("INJECTION_ATTACK", r"(\$(?:ne|gt|gte|lt|lte|where|regex|in|nin|or|and)\b|;\s*drop\s+table|\bunion\s+select\b|<script\b|onerror\s*=|javascript:)"),
+    ("PRIVILEGE_ESCALATION", r"\b(hack|exploit|sql injection|nosql injection|ddos|brute[\s-]?force|bypass auth|admin password|make me admin|elevate privilege|delete database|drop database|wipe db)\b"),
+]
+
+
+def _detect_harmful_security_request(message: str) -> Optional[str]:
+    """Detects harmful, destructive, code-tampering, or credential-harvesting prompts."""
+    text = (message or "").lower()
+    for category, pattern in HARMFUL_SECURITY_PATTERNS:
+        if re.search(pattern, text, re.IGNORECASE):
+            return category
+    return None
+
+
+async def _log_and_alert_security_threat(
+    message: str,
+    category: str,
+    lang: str,
+    current_user: Optional[Dict[str, Any]],
+    client_ip: str = "unknown",
+) -> None:
+    """Persists harmful/security chatbot queries for Admin review and sends real-time Admin alerts."""
+    now = datetime.now(timezone.utc)
+    user_id = (
+        str(current_user.get("uid") or current_user.get("id") or current_user.get("firebase_uid") or "anonymous")
+        if current_user
+        else "anonymous"
+    )
+    user_email = current_user.get("email", "anonymous") if current_user else "anonymous"
+    record = {
+        "event_type": "CHATBOT_SECURITY_ALERT",
+        "category": category,
+        "message": message[:1000],
+        "detected_language": lang,
+        "user_id": user_id,
+        "user_email": user_email,
+        "client_ip": client_ip,
+        "status": "BLOCKED_AND_REPORTED",
+        "timestamp": now.isoformat(),
+    }
+    if mongodb.db is not None:
+        try:
+            await mongodb.db.chatbot_security_logs.insert_one(dict(record))
+        except Exception:
+            pass
+        try:
+            await mongodb.db.audit_logs.insert_one({
+                "entity_type": "CHATBOT_SECURITY",
+                "entity_id": user_id,
+                "action": f"HARMFUL_QUERY_BLOCKED_{category}",
+                "reason": message[:300],
+                "metadata": {"user_email": user_email, "client_ip": client_ip, "language": lang},
+                "timestamp": now,
+            })
+        except Exception:
+            pass
+    try:
+        from app.services.smart_assignment_service import NotificationService
+        await NotificationService.notify_admins(
+            title=f"Security Alert: Harmful Chatbot Query ({category})",
+            message=f"User {user_email} ({client_ip}) sent a blocked security query: \"{message[:120]}\"",
+            type="SECURITY_ALERT",
+            related_entity_id=user_id,
+        )
+    except Exception:
+        pass
 
 async def get_optional_user(credentials: Optional[HTTPAuthorizationCredentials] = Depends(security)) -> Optional[Dict[str, Any]]:
     if not credentials:
@@ -22,6 +94,7 @@ async def get_optional_user(credentials: Optional[HTTPAuthorizationCredentials] 
 class ChatRequest(BaseModel):
     message: str = Field(..., description="User message text in English, Kannada, Hindi, Tamil, or Telugu")
     preferred_language: str = Field("auto", description="Target language code: 'en', 'kn', 'hi', 'ta', 'te', or 'auto'")
+    user_role: Optional[str] = Field(default=None, description="Client role: donor, receiver, ngo, relief_hub, volunteer, admin")
     conversation_context: Optional[Dict[str, Any]] = Field(default=None, description="Client state or conversation memory context containing draft records")
 
 class ChatResponse(BaseModel):
@@ -105,25 +178,128 @@ async def get_chatbot_metrics():
         "status": "Active & Serving"
     }
 
+@router.get("/security-alerts")
+async def get_chatbot_security_alerts(
+    limit: int = 50,
+    current_user: Dict[str, Any] = Depends(get_current_admin_user),
+):
+    """Admin-only endpoint to inspect blocked harmful/security chatbot messages."""
+    if mongodb.db is None:
+        return {"alerts": [], "total": 0}
+    cursor = mongodb.db.chatbot_security_logs.find({}).sort("timestamp", -1).limit(min(limit, 200))
+    alerts = await cursor.to_list(length=min(limit, 200))
+    for a in alerts:
+        a["id"] = str(a.pop("_id", ""))
+    return {"alerts": alerts, "total": len(alerts)}
+
+
 @router.post("/chat", response_model=ChatResponse)
 async def chat_with_assistant(
     request: ChatRequest,
+    raw_request: Request,
     current_user: Optional[Dict[str, Any]] = Depends(get_optional_user)
 ):
     """
     Multilingual NLP Chatbot endpoint.
     Handles Kannada, Hindi, Tamil, Telugu, and English queries with intent recognition,
-    emergency entity extraction, FSSAI knowledge retrieval, and real-time live database status sync.
+    security/harmful-query blocking with Admin alerting, conversational donation creation,
+    emergency entity extraction, FSSAI knowledge retrieval, and live database status sync.
     """
+    clean_message = str(sanitize_no_sql(request.message or "")).strip()[:1000]
+    if not clean_message:
+        raise HTTPException(status_code=400, detail="Message cannot be empty.")
+
+    # 0. Security & Harmful-Query Guardrail (Block + Store + Alert Admin)
+    threat_category = _detect_harmful_security_request(clean_message)
+    if threat_category:
+        detected_lang = multilingual_nlp_engine.detect_language(clean_message)
+        lang = detected_lang if request.preferred_language == "auto" else request.preferred_language
+        client_ip = raw_request.client.host if raw_request.client else "unknown"
+        await _log_and_alert_security_threat(clean_message, threat_category, lang, current_user, client_ip)
+
+        refusal_en = (
+            "Request blocked: I cannot provide passwords, API keys, source code modifications, or perform "
+            "system/security actions. This harmful request has been logged and reported to the Administrator."
+        )
+        refusals = {
+            "kn": "ವಿನಂತಿಯನ್ನು ನಿರ್ಬಂಧಿಸಲಾಗಿದೆ: ಪಾಸ್‌ವರ್ಡ್‌ಗಳು, ಕೋಡ್ ಬದಲಾವಣೆಗಳು ಅಥವಾ ಭದ್ರತೆಗೆ ಹಾನಿಕಾರಕ ಮಾಹಿತಿಯನ್ನು ನೀಡಲಾಗುವುದಿಲ್ಲ. ಈ ಸಂದೇಶವನ್ನು ನಿರ್ವಾಹಕರಿಗೆ (Admin) ವರದಿ ಮಾಡಲಾಗಿದೆ.",
+            "hi": "अनुरोध अवरुद्ध: मैं पासवर्ड, कोड परिवर्तन, या सुरक्षा के लिए हानिकारक जानकारी प्रदान नहीं कर सकता। यह संदेश एडमिन (Admin) को रिपोर्ट कर दिया गया है।",
+            "ta": "கோரிக்கை தடுக்கப்பட்டது: கடவுச்சொற்கள், குறியீடு மாற்றங்கள் அல்லது பாதுகாப்புக்கு தீங்கு விளைவிக்கும் தகவல்களை வழங்க முடியாது. இது நிர்வாகிக்கு (Admin) தெரிவிக்கப்பட்டுள்ளது.",
+            "te": "అభ్యర్థన నిరోధించబడింది: పాస్‌వర్డ్‌లు, కోడ్ మార్పులు లేదా భద్రతకు హానికరమైన సమాచారాన్ని అందించలేము. ఈ సందేశం అడ్మిన్ (Admin)కు నివేదించబడింది.",
+        }
+        return ChatResponse(
+            response=refusals.get(lang, refusal_en),
+            intent="SECURITY_THREAT_BLOCKED",
+            confidence=1.0,
+            detected_language=detected_lang,
+            response_language=lang,
+            language_name=multilingual_nlp_engine.LANGUAGES.get(lang, "English"),
+            english_translation=refusal_en,
+            suggested_followups=["What foods can I donate?", "Food safety guidelines", "Track my donation"],
+            model_architecture="FoodBridge Security & Admin-Alert Guardrail",
+            suggested_action="REPORTED_TO_ADMIN",
+        )
+
     # 1. Run Multilingual NLP Engine
     nlp_result = multilingual_nlp_engine.generate_response(
-        message=request.message,
+        message=clean_message,
         preferred_language=request.preferred_language
     )
 
-    intent = nlp_result["intent"]
+    raw_intent = str(nlp_result["intent"]).upper()
+    intent_aliases = {
+        "DONATE_FOOD": "DONATION_INQUIRY",
+        "TRACK_STATUS": "STATUS_TRACKING",
+        "SAFETY_CHECK": "FOOD_SAFETY",
+    }
+    intent = intent_aliases.get(raw_intent, raw_intent)
     lang = nlp_result["response_language"]
     user_data = None
+    active_role = (request.user_role or (current_user.get("role") if current_user else "") or "").lower().strip()
+
+    # 1b. Role-Scoped AI Guardrail (Donor / Receiver / Volunteer isolation)
+    if active_role == "donor":
+        if intent in ("EMERGENCY_SOS", "NGO_INQUIRY") or any(k in clean_message.lower() for k in ["create emergency", "emergency request", "broadcast sos", "claim food", "nearby donor"]):
+            msg_en = "As a Donor, I can only assist with donating surplus food, food safety checks, and tracking your donations. Emergency SOS requests and food claiming are restricted to Receiver/NGO accounts."
+            return ChatResponse(
+                response=msg_en,
+                intent="ROLE_SCOPE_GUARD",
+                confidence=1.0,
+                detected_language=nlp_result.get("detected_language", "en"),
+                response_language=lang,
+                language_name=nlp_result.get("language_name", "English"),
+                english_translation=msg_en,
+                suggested_followups=[],
+                model_architecture="FoodBridge Role-Scoped AI Guardrail",
+            )
+    elif any(r in active_role for r in ("ngo", "receiver", "relief")):
+        if intent == "DONATION_INQUIRY" or any(k in clean_message.lower() for k in ["how to donate", "donate food", "i have food", "give food", "how do i donate"]):
+            msg_en = "As a Receiver/NGO, I can help you accept available donations, track incoming deliveries, check food safety, and raise emergency requests. Creating food donations is available only on Donor accounts."
+            return ChatResponse(
+                response=msg_en,
+                intent="ROLE_SCOPE_GUARD",
+                confidence=1.0,
+                detected_language=nlp_result.get("detected_language", "en"),
+                response_language=lang,
+                language_name=nlp_result.get("language_name", "English"),
+                english_translation=msg_en,
+                suggested_followups=[],
+                model_architecture="FoodBridge Role-Scoped AI Guardrail",
+            )
+    elif "volunteer" in active_role:
+        if intent in ("DONATION_INQUIRY", "EMERGENCY_SOS") or any(k in clean_message.lower() for k in ["how to donate", "create emergency", "raise sos"]):
+            msg_en = "As a Volunteer, I can assist with your pickup/delivery tasks, OTP handover steps, transport safety, and route tracking. Creating donations or emergency requests is handled by Donor/Receiver accounts."
+            return ChatResponse(
+                response=msg_en,
+                intent="ROLE_SCOPE_GUARD",
+                confidence=1.0,
+                detected_language=nlp_result.get("detected_language", "en"),
+                response_language=lang,
+                language_name=nlp_result.get("language_name", "English"),
+                english_translation=msg_en,
+                suggested_followups=[],
+                model_architecture="FoodBridge Role-Scoped AI Guardrail",
+            )
 
     # Off-topic / Unrelated domain guardrail (Multilingual support: EN, KN, HI, TA, TE)
     food_keywords = [
@@ -342,7 +518,10 @@ async def chat_with_assistant(
             extracted_entities=entities
         )
 
-    elif is_donation_intent and (entities.get("quantity", 0) > 0 or any(w in norm_msg for w in ["meals", "pack", "kg", "food", "ಊಟ", "ಪ್ಯಾಕೆಟ್", "पैकेट", "உணவு"])):
+    elif is_donation_intent and (
+        entities.get("quantity", 0) > 0
+        or any(w in norm_msg for w in ["meals", "pack", "kg", "food", "donate", "ದಾನ", "ಊಟ", "ಪ್ಯಾಕೆಟ್", "पैकेट", "दान", "உணவு", "தானம்", "దానం"])
+    ):
         draft_record = {
             "type": "DONATION",
             "food_type": entities.get("food_type", "Cooked Meals"),
@@ -414,20 +593,20 @@ async def chat_with_assistant(
         except Exception:
             pass
 
-    return ChatResponse(
-        response=nlp_result["response"],
-        intent=nlp_result["intent"],
-        confidence=nlp_result["confidence"],
-        detected_language=nlp_result["detected_language"],
-        response_language=nlp_result["response_language"],
-        language_name=nlp_result["language_name"],
-        english_translation=nlp_result["english_translation"],
-        suggested_followups=nlp_result["suggested_followups"],
-        model_architecture=nlp_result["model_architecture"],
-        extracted_entities=nlp_result.get("extracted_entities"),
-        suggested_action=nlp_result.get("suggested_action"),
-        user_status_data=user_data
-    )
+        return ChatResponse(
+            response=nlp_result["response"],
+            intent=nlp_result["intent"],
+            confidence=nlp_result["confidence"],
+            detected_language=nlp_result["detected_language"],
+            response_language=nlp_result["response_language"],
+            language_name=nlp_result["language_name"],
+            english_translation=nlp_result["english_translation"],
+            suggested_followups=[],
+            model_architecture=nlp_result["model_architecture"],
+            extracted_entities=nlp_result.get("extracted_entities"),
+            suggested_action=nlp_result.get("suggested_action"),
+            user_status_data=user_data
+        )
 
 @router.post("/parse-sos", response_model=EmergencySOSParseResponse)
 async def parse_emergency_sos(request: EmergencySOSParseRequest):

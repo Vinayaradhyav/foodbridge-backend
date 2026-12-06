@@ -1,0 +1,21 @@
+{
+  "model_name": "FoodBridge_SuperVision_MobileNetV2",
+  "total_training_images": 949,
+  "total_validation_images": 203,
+  "total_test_images": 208,
+  "overall_accuracy": 0.9952,
+  "macro_precision": 0.9957,
+  "macro_recall": 0.9946,
+  "macro_f1_score": 0.995,
+  "weighted_f1_score": 0.9952,
+  "classes": [
+    "Cooked_Food",
+    "Fruits",
+    "Vegetables",
+    "Groceries_and_Staples",
+    "Water_and_Beverages",
+    "Bakery_and_Dairy",
+    "Non_Food_Negative",
+    "Mixed_Donation_Scenes"
+  ]
+}

@@ -1,0 +1,10 @@
+{
+  "Cooked_Food": 0,
+  "Fruits": 1,
+  "Vegetables": 2,
+  "Groceries_and_Staples": 3,
+  "Water_and_Beverages": 4,
+  "Bakery_and_Dairy": 5,
+  "Non_Food_Negative": 6,
+  "Mixed_Donation_Scenes": 7
+}

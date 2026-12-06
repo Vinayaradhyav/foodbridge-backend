@@ -69,10 +69,48 @@ async def get_available_assignments(volunteer_id: str):
     collection = await get_assignment_collection()
     cursor = collection.find({
         "volunteer_id": volunteer_id,
-        "status": "PENDING"
+        "status": {"$in": ["PENDING", "ACCEPTED", "PICKING_UP", "PICKED_UP", "IN_TRANSIT"]},
     }).sort("assigned_at", -1)
     assignments = await cursor.to_list(length=100)
-    return [AssignmentModel.format_for_response(a) for a in assignments]
+    results = [AssignmentModel.format_for_response(a) for a in assignments]
+    seen_donation_ids = {str(r.get("donation_id") or "") for r in results}
+
+    # Also include nearby/open donations awaiting volunteer pickup (from SmartAssignment / NGO acceptance)
+    donation_col = await get_donation_collection()
+    open_cursor = donation_col.find({
+        "status": {"$in": ["ACCEPTED", "AVAILABLE", "MATCHED", "ASSIGNED"]},
+        "$or": [
+            {"assigned_volunteer_id": {"$in": [None, ""]}},
+            {"assigned_volunteer_id": volunteer_id},
+            {"notified_volunteer_ids": volunteer_id},
+        ],
+    }).sort("updated_at", -1).limit(50)
+    open_donations = await open_cursor.to_list(length=50)
+    for d in open_donations:
+        did = str(d.get("_id") or d.get("donation_id") or "")
+        if did in seen_donation_ids:
+            continue
+        if volunteer_id in (d.get("rejected_volunteer_ids") or []):
+            continue
+        assigned_vid = str(d.get("assigned_volunteer_id") or "")
+        if assigned_vid and assigned_vid != volunteer_id:
+            continue
+        status_val = "ACCEPTED" if assigned_vid == volunteer_id else "PENDING"
+        results.append({
+            "assignment_id": did,
+            "donation_id": did,
+            "volunteer_id": volunteer_id,
+            "ngo_id": str(d.get("accepted_by_ngo_id") or d.get("accepted_by") or ""),
+            "status": status_val,
+            "assigned_at": d.get("updated_at") or d.get("created_at") or datetime.now(timezone.utc),
+            "pickup_location": d.get("pickup_location") or d.get("location") or "Pickup Location",
+            "dropoff_location": d.get("dropoff_location") or d.get("ngo_address") or "Verified Receiver",
+            "food_type": d.get("food_type") or "Prepared Meals",
+            "quantity": d.get("quantity") or 0,
+            "donor_name": d.get("donor_name") or "Donor",
+            "food_order_id": d.get("food_order_id") or d.get("order_id") or "",
+        })
+    return results
 
 async def get_active_assignments():
     collection = await get_assignment_collection()
@@ -80,7 +118,32 @@ async def get_active_assignments():
         "status": {"$in": ["PENDING", "ACCEPTED", "PICKING_UP", "PICKED_UP", "IN_TRANSIT"]}
     }).sort("assigned_at", -1)
     assignments = await cursor.to_list(length=1000)
-    return [AssignmentModel.format_for_response(a, redact_otp=False) for a in assignments]
+    results = [AssignmentModel.format_for_response(a, redact_otp=False) for a in assignments]
+    seen_donation_ids = {str(r.get("donation_id") or "") for r in results}
+
+    # Merge live in-progress donations so Admin tracking shows every active delivery
+    donation_col = await get_donation_collection()
+    active_dons = await donation_col.find({
+        "status": {"$in": ["ACCEPTED", "ASSIGNED", "PICKING_UP", "PICKED_UP", "IN_TRANSIT"]}
+    }).sort("updated_at", -1).limit(200).to_list(length=200)
+    for d in active_dons:
+        did = str(d.get("_id") or d.get("donation_id") or "")
+        if did in seen_donation_ids:
+            continue
+        results.append({
+            "assignment_id": did,
+            "donation_id": did,
+            "volunteer_id": str(d.get("assigned_volunteer_id") or "Searching"),
+            "ngo_id": str(d.get("accepted_by_ngo_id") or d.get("accepted_by") or ""),
+            "status": str(d.get("status") or "ACCEPTED"),
+            "assigned_at": d.get("updated_at") or d.get("created_at") or datetime.now(timezone.utc),
+            "pickup_location": d.get("pickup_location") or d.get("location") or "",
+            "dropoff_location": d.get("dropoff_location") or d.get("ngo_address") or "",
+            "food_type": d.get("food_type") or "Prepared Meals",
+            "quantity": d.get("quantity") or 0,
+            "food_order_id": d.get("food_order_id") or d.get("order_id") or "",
+        })
+    return results
 
 async def get_volunteer_history(volunteer_id: str):
     collection = await get_assignment_collection()

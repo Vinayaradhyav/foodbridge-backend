@@ -1,0 +1,80 @@
+# ==============================================================================
+# FoodBridge Enterprise AI - Image Recognition & Food Safety Training Config
+# Master Specification: 150,000 Target Balanced Dataset (8 Semantic Classes)
+# ==============================================================================
+
+project:
+  name: "FoodBridge AI Vision"
+  version: "2.1.0"
+  description: "Dual-Stage Deep Learning Pipeline for Food Recognition, Classification & Redistribution Safety"
+  author: "FoodBridge ML Engineering Team"
+
+data:
+  root_dir: "./datasets"
+  raw_dir: "./datasets/raw"
+  processed_dir: "./datasets/processed"
+  splits_dir: "./datasets/splits"
+  train_split: 0.80
+  val_split: 0.10
+  test_split: 0.10
+  seed: 42
+  image_size: [224, 224]
+  channels: 3
+  target_total_images: 150000
+
+classes:
+  # 8 Consolidated Target Categories
+  num_classes: 8
+  id_to_class:
+    0: "Cooked_Meals"
+    1: "Non_Vegetarian_Food"
+    2: "Raw_Produce"
+    3: "Bakery_and_Bread"
+    4: "Dairy_Products"
+    5: "Packaged_Foods_and_Groceries"
+    6: "Beverages"
+    7: "Non_Food_Negative"
+
+  target_distribution:
+    Cooked_Meals: 22000
+    Non_Vegetarian_Food: 18000
+    Raw_Produce: 20000
+    Bakery_and_Bread: 18000
+    Dairy_Products: 16000
+    Packaged_Foods_and_Groceries: 20000
+    Beverages: 16000
+    Non_Food_Negative: 20000
+
+training:
+  backbone: "MobileNetV2"   # Options: MobileNetV2, EfficientNetB0, ResNet50V2
+  weights: "imagenet"
+  batch_size: 32
+  epochs_stage1: 10          # Feature extraction (frozen base)
+  epochs_stage2: 20          # Fine-tuning top 40 layers
+  learning_rate_stage1: 0.001
+  learning_rate_stage2: 0.0001
+  optimizer: "adam"
+  lr_scheduler: "cosine_annealing"
+  loss_function: "categorical_crossentropy"
+  label_smoothing: 0.05
+  mixed_precision: true      # Uses float16 on GPU for 2x training speed
+
+augmentation:
+  horizontal_flip: true
+  vertical_flip: false
+  rotation_range: 25
+  zoom_range: [0.85, 1.15]
+  brightness_range: [0.80, 1.20]
+  contrast_range: [0.85, 1.15]
+  shear_range: 10
+  fill_mode: "reflect"
+
+export:
+  export_dir: "./exported_models"
+  formats:
+    - "h5"
+    - "saved_model"
+    - "tflite_fp32"
+    - "tflite_fp16"
+    - "tflite_int8_quant"
+    - "onnx"

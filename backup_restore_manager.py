@@ -14,6 +14,9 @@ import asyncio
 import tarfile
 from datetime import datetime, timezone, timedelta
 from typing import Dict, Any, List, Optional
+from dotenv import load_dotenv
+
+load_dotenv()
 from bson import json_util
 from motor.motor_asyncio import AsyncIOMotorClient
 

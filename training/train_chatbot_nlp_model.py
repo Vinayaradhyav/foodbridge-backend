@@ -8,7 +8,9 @@ import numpy as np
 # Ensure Unicode characters print correctly on Windows
 if sys.platform.startswith('win'):
     try:
-        sys.stdout.reconfigure(encoding='utf-8')
+        reconfigure = getattr(sys.stdout, "reconfigure", None)
+        if callable(reconfigure):
+            reconfigure(encoding='utf-8')
     except Exception:
         pass
 from sklearn.model_selection import train_test_split
@@ -96,8 +98,8 @@ def train_multilingual_chatbot():
         "model_architecture": "Calibrated SGD Classifier with Char-WB TF-IDF (2-5 grams)",
         "test_accuracy": float(acc),
         "weighted_f1_score": float(weighted_f1),
-        "training_samples": int(len(X_train)),
-        "test_samples": int(len(X_test)),
+        "training_samples": len(X_train),
+        "test_samples": len(X_test),
         "supported_languages": ["en", "kn", "hi", "ta", "te"],
         "language_names": {
             "en": "English",
@@ -106,7 +108,7 @@ def train_multilingual_chatbot():
             "ta": "Tamil",
             "te": "Telugu"
         },
-        "per_class_metrics": {k: v for k, v in report.items() if isinstance(v, dict)}
+        "per_class_metrics": {k: v for k, v in report.items() if isinstance(v, dict)} if isinstance(report, dict) else {}
     }
 
     with open(metrics_save_path, 'w', encoding='utf-8') as f:
@@ -125,7 +127,7 @@ def train_multilingual_chatbot():
     print("\n--- Live Multilingual Validation ---")
     for phrase, lang in test_phrases:
         pred = pipeline.predict([phrase])[0]
-        prob = np.max(pipeline.predict_proba([phrase]))
+        prob = float(max(pipeline.predict_proba([phrase])[0]))
         print(f"[{lang.upper()}] '{phrase}' -> Predicted: {pred} (Confidence: {prob*100:.1f}%)")
 
 if __name__ == '__main__':

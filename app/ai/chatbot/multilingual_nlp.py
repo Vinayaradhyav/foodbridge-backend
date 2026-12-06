@@ -267,7 +267,7 @@ class MultilingualNLPEngine:
         }
 
         # Check if any Indic script dominates
-        max_lang = max(counts, key=counts.get)
+        max_lang = max(counts, key=lambda k: counts[k])
         if counts[max_lang] >= 2:
             return max_lang
 
@@ -286,7 +286,7 @@ class MultilingualNLPEngine:
             for lang, kws in translit_keywords.items()
         }
 
-        best_translit = max(translit_scores, key=translit_scores.get)
+        best_translit = max(translit_scores, key=lambda k: translit_scores[k])
         if translit_scores[best_translit] > 0:
             return best_translit
 

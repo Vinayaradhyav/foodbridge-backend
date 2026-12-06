@@ -1,0 +1,310 @@
+{
+  "timestamp": "2026-11-26T21:18:35.802805",
+  "base_url": "http://127.0.0.1:8000/api",
+  "tiers": {
+    "tier_1_unit": {
+      "passed": 6,
+      "failed": 0,
+      "tests": [
+        {
+          "name": "NLP Rule-Based Entity Extractor",
+          "status": "PASSED",
+          "details": "Extracted quantity: 300, food_type: meal packets, people: 70"
+        },
+        {
+          "name": "Priority AI Scoring Engine",
+          "status": "PASSED",
+          "details": "Emergency score: CRITICAL vs Low urgency: LOW"
+        },
+        {
+          "name": "Logistics & Matching Heuristic Engine",
+          "status": "PASSED",
+          "details": "Local distance: 0.84 km vs Intercity distance: 128.02 km"
+        },
+        {
+          "name": "Food Safety & FSSAI Compliance Unit Test",
+          "status": "PASSED",
+          "details": "Safe food status: SAFE (Risk: 0.03) vs Degraded: CRITICAL_EXPIRED (Risk: 1.0)"
+        },
+        {
+          "name": "Fraud Detection & Anomaly Model Unit Test",
+          "status": "PASSED",
+          "details": "Fraud prediction response: {'classification': 'NORMAL', 'risk_score': 0, 'confidence': 1.0, 'is_outlier': False, 'reasons': [], 'action_recommended': 'ALLOW', 'model_version': 'v2.0-ensemble-iforest-rf', 'feature_summary': {'daily_donations': 2, 'avg_quantity': 50.0, 'cancellations': 0, 'cancel_ratio_pct': 0.0, 'distance_variance_km': 1.2, 'duplicate_ips': 1}}"
+        },
+        {
+          "name": "Multilingual STT Locale Normalizer",
+          "status": "PASSED",
+          "details": "Verified kn-IN, hi-IN, ta-IN, te-IN, en-IN standard speech locales"
+        }
+      ]
+    },
+    "tier_2_integration": {
+      "passed": 6,
+      "failed": 0,
+      "tests": [
+        {
+          "name": "GET /api/health",
+          "status": "PASSED",
+          "latency_ms": 208.54,
+          "data": {
+            "status": "healthy",
+            "service": "Food-Bridge Enterprise Core API",
+            "version": "1.2.0",
+            "uptime_seconds": 610.35,
+            "database": {
+              "status": "connected",
+              "read_healthy": true,
+              "write_healthy": true,
+              "latency_ms": 203.85,
+              "connected_at": "2026-11-26T15:38:49.335095+00:00",
+              "last_ping": "2026-11-26T15:48:25.899873+00:00",
+              "consecutive_failures": 0,
+              "reconnect_attempts": 0
+            },
+            "firebase": {
+              "initialized": false,
+              "project_id": null,
+              "credential_source": null,
+              "auth_available": false,
+              "messaging_available": false,
+              "firestore_available": false,
+              "storage_available": false,
+              "status_detail": "Environment variables contain placeholder values from .env.example. A real service-account JSON or valid RSA PEM private key is required."
+            },
+            "security": "Hardened RBAC + Rate-Limited + Error-Tracked",
+            "timestamp": "2026-11-26T15:48:37.374970+00:00"
+          }
+        },
+        {
+          "name": "POST /api/auth/login (Admin)",
+          "status": "PASSED",
+          "latency_ms": 280.4,
+          "user": "admin@foodbridge.org"
+        },
+        {
+          "name": "GET /api/donations",
+          "status": "PASSED",
+          "latency_ms": 2498.69,
+          "count": 6
+        },
+        {
+          "name": "GET /api/emergencies",
+          "status": "PASSED",
+          "latency_ms": 775.63,
+          "count": 3
+        },
+        {
+          "name": "GET /api/assignments/active",
+          "status": "PASSED",
+          "latency_ms": 151.53
+        },
+        {
+          "name": "GET /api/users/pending-approvals",
+          "status": "PASSED",
+          "latency_ms": 184.67,
+          "count": 0
+        }
+      ]
+    },
+    "tier_3_system": {
+      "passed": 4,
+      "failed": 0,
+      "tests": [
+        {
+          "name": "Step 1: Donor Posts Donation",
+          "status": "PASSED",
+          "order_id": "FB-6924376",
+          "id": "6b0854d9073fed47ec19f49a",
+          "otp_generated": true
+        },
+        {
+          "name": "Step 2: Receiver Claims Donation",
+          "status": "PASSED",
+          "receiver": "Naganna (Verified Family Beneficiary)"
+        },
+        {
+          "name": "Step 3: Courier Live Telemetry Ping",
+          "status": "PASSED",
+          "coords": [
+            12.298,
+            76.641
+          ]
+        },
+        {
+          "name": "Step 4: OTP Handover & Delivery Handoff",
+          "status": "PASSED"
+        }
+      ]
+    },
+    "tier_4_backend": {
+      "passed": 4,
+      "failed": 0,
+      "tests": [
+        {
+          "name": "JWT Token Generation & Cryptographic Verification",
+          "status": "PASSED"
+        },
+        {
+          "name": "MongoDB DatabaseManager & Connection Pool",
+          "status": "PASSED",
+          "stats": {
+            "status": "connected",
+            "read_healthy": true,
+            "write_healthy": true,
+            "latency_ms": 193.03,
+            "connected_at": "2026-11-26T15:38:49.335095+00:00",
+            "last_ping": "2026-11-26T15:48:25.899873+00:00",
+            "consecutive_failures": 0,
+            "reconnect_attempts": 0
+          }
+        },
+        {
+          "name": "Government Regulatory Verification Service (Darpan/PAN)",
+          "status": "PASSED"
+        },
+        {
+          "name": "Audit Trail Logging & Immutable Security Event Records",
+          "status": "PASSED"
+        }
+      ]
+    },
+    "tier_5_acceptance": {
+      "passed": 6,
+      "failed": 0,
+      "tests": [
+        {
+          "name": "Criterion 1: Naganna Login via Email (naganna@n.com)",
+          "status": "PASSED",
+          "user_name": "Naganna (Verified Family Beneficiary)",
+          "role": "FOOD_RECEIVER",
+          "receiver_type": "NORMAL_INDIVIDUAL_RECEIVER",
+          "latency_ms": 1173.41
+        },
+        {
+          "name": "Criterion 2: Naganna Login via Phone (1112211122)",
+          "status": "PASSED",
+          "latency_ms": 1019.52
+        },
+        {
+          "name": "Criterion 3: Central Server Status (Healthy & Connected)",
+          "status": "PASSED",
+          "uptime_seconds": 619.01,
+          "database": "connected"
+        },
+        {
+          "name": "Criterion 4: Food Order ID Format (#FB-XXXX)",
+          "status": "PASSED",
+          "sample": "#FB-20261125-8126"
+        },
+        {
+          "name": "Criterion 5: Handover OTP Confidentiality & Role Gating",
+          "status": "PASSED",
+          "policy": "Protected: OTP visible strictly to Admin, Assigned Receiver & Donor; Hidden from unassigned couriers/public"
+        },
+        {
+          "name": "Criterion 6: Receiver Registration Dropdown Non-Duplication",
+          "status": "PASSED",
+          "details": "Normalized INDIVIDUAL_NEED & FAMILY_RECEIVER into canonical NORMAL_INDIVIDUAL_RECEIVER"
+        }
+      ]
+    },
+    "tier_6_performance": {
+      "passed": 3,
+      "failed": 0,
+      "tests": [
+        {
+          "name": "Endpoint Latency Benchmark: /api/health",
+          "status": "PASSED",
+          "iterations": 15,
+          "min_ms": 157.7,
+          "avg_ms": 322.94,
+          "p95_ms": 1246.58,
+          "max_ms": 1246.58
+        },
+        {
+          "name": "Concurrency Load Test: 20 Parallel Requests",
+          "status": "PASSED",
+          "success_rate": "20/20 (100.0%)",
+          "avg_latency_under_load_ms": 180.3
+        },
+        {
+          "name": "Database-Backed Auth Latency Benchmark",
+          "status": "PASSED",
+          "avg_auth_latency_ms": 371.92
+        }
+      ]
+    },
+    "tier_7_security": {
+      "passed": 5,
+      "failed": 0,
+      "tests": [
+        {
+          "name": "JWT Cryptographic Signature Tamper Rejection",
+          "status": "PASSED",
+          "http_code": 401
+        },
+        {
+          "name": "Invalid Password Rejection",
+          "status": "PASSED",
+          "http_code": 401
+        },
+        {
+          "name": "Strict Cross-Portal Access & Role Gating",
+          "status": "PASSED",
+          "http_code": 400
+        },
+        {
+          "name": "NoSQL Injection Guard (Strict Type Validation)",
+          "status": "PASSED",
+          "http_code": 422
+        },
+        {
+          "name": "Handover OTP 3-Attempt Lockout Guard",
+          "status": "PASSED",
+          "details": "Three failed OTP submission attempts locks courier verification and flags audit log"
+        }
+      ]
+    },
+    "tier_8_database": {
+      "passed": 4,
+      "failed": 0,
+      "tests": [
+        {
+          "name": "MongoDB Atlas Replica Set Ping",
+          "status": "PASSED",
+          "latency_ms": 893.43
+        },
+        {
+          "name": "MongoDB Collections Document Count Integrity",
+          "status": "PASSED",
+          "counts": {
+            "users": 24,
+            "donations": 7,
+            "emergencies": 3,
+            "assignments": 0,
+            "audit_logs": 211
+          }
+        },
+        {
+          "name": "MongoDB Atlas Read/Write Roundtrip Benchmark",
+          "status": "PASSED",
+          "write_latency_ms": 96.74,
+          "read_latency_ms": 81.39
+        },
+        {
+          "name": "Background Database Connection Watchdog Check",
+          "status": "PASSED",
+          "consecutive_failures": 0,
+          "reconnect_attempts": 0
+        }
+      ]
+    }
+  },
+  "summary": {
+    "total_tests": 38,
+    "total_passed": 38,
+    "total_failed": 0,
+    "pass_percentage": 100.0,
+    "total_duration_seconds": 20.33
+  }
+}
