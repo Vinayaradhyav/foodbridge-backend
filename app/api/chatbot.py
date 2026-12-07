@@ -391,8 +391,26 @@ async def chat_with_assistant(
                 "created_at": datetime.now(timezone.utc).isoformat()
             }
             try:
-                await mongodb.db.donations.insert_one(doc)
-                doc.pop("_id", None)
+                if mongodb.db is not None:
+                    res = await mongodb.db.donations.insert_one(doc)
+                    doc["id"] = str(res.inserted_id)
+                    doc.pop("_id", None)
+                    await mongodb.db.audit_logs.insert_one({
+                        "entity_type": "DONATION",
+                        "entity_id": doc["id"],
+                        "action": "CHATBOT_DONATION_CONFIRMED",
+                        "new_status": "AVAILABLE",
+                        "user_id": str(donor_id),
+                        "reason": f"Confirmed via AI Chatbot ({order_id}, {doc['quantity']} meals)",
+                        "timestamp": datetime.now(timezone.utc),
+                    })
+                    from app.services.smart_assignment_service import NotificationService
+                    await NotificationService.notify_admins(
+                        title=f"New Chatbot Donation {order_id}",
+                        message=f"{donor_name} confirmed {doc['quantity']} meals ({doc['food_type']}) at {doc['pickup_location']}.",
+                        type="DONATION_CREATED",
+                        related_entity_id=doc["id"],
+                    )
             except Exception:
                 pass
 

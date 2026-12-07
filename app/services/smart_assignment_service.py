@@ -26,7 +26,9 @@ class NotificationService:
     @staticmethod
     async def notify_admins(title: str, message: str, type: str, related_entity_id: str = ""):
         try:
-            admins = await mongodb.db.users.find({"role": "admin"}).to_list(length=20)
+            admins = await mongodb.db.users.find(
+                {"role": {"$in": ["admin", "ADMIN", "Admin"]}}
+            ).to_list(length=20)
             for adm in admins:
                 aid = str(adm.get("firebase_uid") or adm.get("user_id") or adm.get("_id") or "")
                 if aid:

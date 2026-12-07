@@ -58,7 +58,7 @@ async def _keep_alive_watchdog():
     async with httpx.AsyncClient(timeout=30.0) as client:
         while True:
             try:
-                resp = await client.get("https://foodbridge-api-ccde.onrender.com/api/health")
+                resp = await client.get("https://app-722bc994-ebab-4326-9ad8-addba9698573.cleverapps.io/api/health")
                 logger.info(f"[24/7 Keep-Alive] Heartbeat ping acknowledged: status={resp.status_code}")
             except Exception as ex:
                 logger.warning(f"[24/7 Keep-Alive] Heartbeat ping note: {ex}")
@@ -316,6 +316,8 @@ async def root():
 @app.get("/api/health", tags=["Health"])
 async def health_check():
     """Centralized health check reporting uptime, database read/write status, and external services."""
+    if mongodb.db is None:
+        await connect_to_mongo()
     db_health = await mongodb.check_health()
     fb_status = get_firebase_status()
     uptime = round(time.time() - _server_start_time, 2)
